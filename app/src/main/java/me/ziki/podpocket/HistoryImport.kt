@@ -114,6 +114,20 @@ object HistoryImport {
         return sb.toString()
     }
 
+    private val historyPrefixes = listOf("watched", "已观看", "已觀看", "观看了", "觀看了")
+    private val historySuffixes = listOf("markedaswatched", "已标记为已观看", "已標記為已觀看")
+
+    /**
+     * Takeout wraps titles as "Watched <title>" for plays and "<title> marked as watched"
+     * for episodes marked played in YouTube Music. Strip both (on a normalized title).
+     */
+    fun cleanHistoryTitle(n: String): String {
+        var s = n
+        historyPrefixes.firstOrNull { s.startsWith(it) }?.let { s = s.removePrefix(it) }
+        historySuffixes.firstOrNull { s.endsWith(it) }?.let { s = s.removeSuffix(it) }
+        return s
+    }
+
     private val numberPatterns = listOf(
         Regex("""第\s*(\d{1,4})\s*[期集话話回章]"""),
         Regex("""(?i)\b(?:episode|ep|vol|no|e)\s*[.:#]?\s*(\d{1,4})\b"""),
@@ -191,7 +205,7 @@ object HistoryImport {
         fun add(e: Episode): Boolean = matched.put(e.id, e) == null
 
         for (h in history) {
-            val n = normalize(h.title)
+            val n = cleanHistoryTitle(normalize(h.title))
 
             // 1. Exact title, after dropping up to 24 leading characters ("Watched ", "已观看" …)
             var found = false
