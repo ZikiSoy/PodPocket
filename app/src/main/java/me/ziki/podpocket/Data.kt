@@ -61,6 +61,9 @@ data class Episode(
     }
 }
 
+/** A show from Apple's directory, with its chart/genre details. */
+data class ShowInfo(val podcast: Podcast, val appleId: String, val genreId: Int?, val genreName: String?)
+
 data class Feed(val title: String, val author: String, val imageUrl: String?, val episodes: List<Episode>)
 
 fun sha1(s: String): String =
@@ -177,11 +180,19 @@ class Repo(private val ctx: Context) {
         emptyList()
     }
 
-    fun saveSubs(list: List<Podcast>) {
+    private val meta = ctx.getSharedPreferences("repo_meta", Context.MODE_PRIVATE)
+
+    fun saveSubs(list: List<Podcast>) = replaceSubs(list, System.currentTimeMillis())
+
+    /** Saves subscriptions with the time they were last changed (used by sync to pick the newest list). */
+    fun replaceSubs(list: List<Podcast>, changedAt: Long) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
         subsFile.writeText(arr.toString())
+        meta.edit().putLong("subs_changed_at", changedAt).apply()
     }
+
+    fun subsChangedAt(): Long = meta.getLong("subs_changed_at", 0L)
 
     fun cachedEpisodes(feedUrl: String): List<Episode> = try {
         val arr = JSONArray(cacheFile(feedUrl).readText())
@@ -191,18 +202,85 @@ class Repo(private val ctx: Context) {
     }
 
     /** Uses Apple's free podcast directory search (no API key needed). */
-    suspend fun search(term: String): List<Podcast> = withContext(Dispatchers.IO) {
-        val url = "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=40&term=" +
-            URLEncoder.encode(term, "UTF-8")
-        val json = JSONObject(String(Net.get(url), Charsets.UTF_8))
+    suspend fun search(term: String, country: String? = null, limit: Int = 40): List<Podcast> =
+        searchDetailed(term, country, limit).map { it.podcast }
+
+    /** Search results including Apple's genre, used for recommendations. */
+    suspend fun searchDetailed(term: String, country: String? = null, limit: Int = 40): List<ShowInfo> =
+        withContext(Dispatchers.IO) {
+            val url = "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=$limit" +
+                (country?.let { "&country=$it" } ?: "") +
+                "&term=" + URLEncoder.encode(term, "UTF-8")
+            parseItunesResults(JSONObject(String(Net.get(url), Charsets.UTF_8)))
+        }
+
+    /**
+     * Apple Podcasts top chart for a country (and optionally a genre).
+     * The chart lists Apple IDs only, so a batch lookup fills in each show's RSS feed.
+     */
+    suspend fun topChart(country: String, genreId: Int?, limit: Int = 50): List<ShowInfo> =
+        withContext(Dispatchers.IO) {
+            val ids = try {
+                legacyChartIds(country, genreId, limit)
+            } catch (e: Exception) {
+                emptyList()
+            }.ifEmpty {
+                if (genreId == null) marketingChartIds(country, limit) else emptyList()
+            }
+            if (ids.isEmpty()) return@withContext emptyList()
+            val url = "https://itunes.apple.com/lookup?entity=podcast&country=$country&id=" + ids.joinToString(",")
+            val byId = parseItunesResults(JSONObject(String(Net.get(url), Charsets.UTF_8))).associateBy { it.appleId }
+            ids.mapNotNull { byId[it] }
+        }
+
+    private fun legacyChartIds(country: String, genreId: Int?, limit: Int): List<String> {
+        val genre = genreId?.let { "/genre=$it" } ?: ""
+        val url = "https://itunes.apple.com/$country/rss/toppodcasts/limit=$limit$genre/explicit=true/json"
+        val feed = JSONObject(String(Net.get(url), Charsets.UTF_8)).getJSONObject("feed")
+        val entries = when (val e = feed.opt("entry")) {
+            is JSONArray -> (0 until e.length()).map { e.getJSONObject(it) }
+            is JSONObject -> listOf(e)
+            else -> emptyList()
+        }
+        return entries.mapNotNull { it.optJSONObject("id")?.optJSONObject("attributes")?.optString("im:id")?.ifBlank { null } }
+    }
+
+    private fun marketingChartIds(country: String, limit: Int): List<String> {
+        val url = "https://rss.marketingtools.apple.com/api/v2/$country/podcasts/top/$limit/podcasts.json"
+        val results = JSONObject(String(Net.get(url), Charsets.UTF_8)).getJSONObject("feed").optJSONArray("results")
+            ?: return emptyList()
+        return (0 until results.length()).mapNotNull { results.getJSONObject(it).optString("id").ifBlank { null } }
+    }
+
+    private fun parseItunesResults(json: JSONObject): List<ShowInfo> {
         val arr = json.optJSONArray("results") ?: JSONArray()
-        (0 until arr.length()).mapNotNull { i ->
+        return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
             val feed = o.optString("feedUrl")
-            if (feed.isBlank()) null
-            else Podcast(feed, o.optString("collectionName"), o.optString("artistName"),
-                o.optString("artworkUrl600").ifBlank { null })
-        }
+            if (feed.isBlank()) return@mapNotNull null
+            val genreIds = o.optJSONArray("genreIds")
+            val genreNames = o.optJSONArray("genres")
+            var genreId: Int? = null
+            var genreName: String? = null
+            // genreIds[0] is usually "26" (Podcasts itself); take the first real one.
+            if (genreIds != null) {
+                for (g in 0 until genreIds.length()) {
+                    val id = genreIds.optString(g).toIntOrNull() ?: continue
+                    if (id != 26) {
+                        genreId = id
+                        genreName = genreNames?.optString(g)
+                        break
+                    }
+                }
+            }
+            ShowInfo(
+                Podcast(feed, o.optString("collectionName"), o.optString("artistName"),
+                    o.optString("artworkUrl600").ifBlank { null }),
+                appleId = o.optLong("collectionId").toString(),
+                genreId = genreId,
+                genreName = genreName ?: o.optString("primaryGenreName").ifBlank { null },
+            )
+        }.distinctBy { it.podcast.feedUrl }
     }
 
     suspend fun fetchFeed(feedUrl: String): Feed = withContext(Dispatchers.IO) {

@@ -64,6 +64,13 @@ class PlayStateStore(ctx: Context) {
         e.apply()
     }
 
+    /** Writes states as-is (keeping their timestamps); used when pulling from sync. */
+    fun putAll(states: Map<String, EpState>) {
+        val e = prefs.edit()
+        for ((id, st) in states) e.putString(id, encode(st))
+        e.apply()
+    }
+
     /** Where playback should start: saved position, or 0 for finished / new episodes. */
     fun startPosition(id: String): Long {
         val s = get(id)

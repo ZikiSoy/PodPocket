@@ -11,7 +11,7 @@ import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /** One play from YouTube / YouTube Music history. */
-data class HistEntry(val title: String, val channel: String?, val time: Long?)
+data class HistEntry(val title: String, val channel: String?, val time: Long?, val music: Boolean = false)
 
 data class MatchResult(
     val episodes: List<Episode>,
@@ -90,7 +90,7 @@ object HistoryImport {
                     } catch (e: Exception) {
                         null
                     }
-                    HistEntry(title, channel, time)
+                    HistEntry(title, channel, time, o.optString("header") == "YouTube Music")
                 }
             } catch (e: Exception) {
                 emptyList()

@@ -16,9 +16,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class DlFilter(val label: String) { ALL("All"), OFFLINE("Downloaded"), ONLINE("Not downloaded") }
+
+enum class PlayFilter(val label: String) { ALL("All"), UNPLAYED("Unplayed"), IN_PROGRESS("In progress"), PLAYED("Played") }
+
+enum class Region(val code: String, val label: String) {
+    GB("gb", "UK"), US("us", "US"), CN("cn", "China"), TW("tw", "Taiwan"), HK("hk", "Hong Kong")
+}
+
+data class GenreOpt(val id: Int?, val label: String)
+
+val GENRES = listOf(
+    GenreOpt(null, "All"), GenreOpt(1324, "Society & Culture"), GenreOpt(1487, "History"),
+    GenreOpt(1303, "Comedy"), GenreOpt(1489, "News"), GenreOpt(1488, "True Crime"),
+    GenreOpt(1304, "Education"), GenreOpt(1305, "Kids & Family"), GenreOpt(1318, "Technology"),
+    GenreOpt(1533, "Science"), GenreOpt(1321, "Business"), GenreOpt(1301, "Arts"),
+    GenreOpt(1512, "Health & Fitness"), GenreOpt(1483, "Fiction"), GenreOpt(1310, "Music"),
+    GenreOpt(1545, "Sports"), GenreOpt(1309, "TV & Film"), GenreOpt(1502, "Leisure"),
+    GenreOpt(1314, "Religion & Spirituality"),
+)
+
+data class Suggestion(val podcast: Podcast, val note: String)
+
 sealed interface Screen {
     data object Library : Screen
     data object Search : Screen
+    data object Discover : Screen
+    data object Settings : Screen
     data class Detail(val podcast: Podcast) : Screen
 }
 
@@ -26,6 +50,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repo(app)
     val downloads = Downloads(app)
     private val store = PlayStateStore(app)
+    private val sync = DriveSync(app, repo, store)
 
     var screen by mutableStateOf<Screen>(Screen.Library)
         private set
@@ -45,6 +70,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var error by mutableStateOf<String?>(null)
     var importMessage by mutableStateOf<String?>(null)
+
+    private val filterPrefs = app.getSharedPreferences("filters", android.content.Context.MODE_PRIVATE)
+    var dlFilter by mutableStateOf(
+        runCatching { DlFilter.valueOf(filterPrefs.getString("dl", "ALL")!!) }.getOrDefault(DlFilter.ALL)
+    )
+        private set
+    var playFilter by mutableStateOf(
+        runCatching { PlayFilter.valueOf(filterPrefs.getString("play", "ALL")!!) }.getOrDefault(PlayFilter.ALL)
+    )
+        private set
+
+    fun updateDlFilter(f: DlFilter) {
+        dlFilter = f
+        filterPrefs.edit().putString("dl", f.name).apply()
+    }
+
+    fun updatePlayFilter(f: PlayFilter) {
+        playFilter = f
+        filterPrefs.edit().putString("play", f.name).apply()
+    }
+
+    /** Episodes shown in the list after applying the download and play-state filters. */
+    fun filteredEpisodes(): List<Episode> = episodes.filter { ep ->
+        val downloaded = statuses[ep.id]?.state == DlState.DONE
+        val st = playStates[ep.id] ?: EpState()
+        val inProgress = !st.played && st.positionMs > 0
+        val dlOk = when (dlFilter) {
+            DlFilter.ALL -> true
+            DlFilter.OFFLINE -> downloaded
+            DlFilter.ONLINE -> !downloaded
+        }
+        val playOk = when (playFilter) {
+            PlayFilter.ALL -> true
+            PlayFilter.UNPLAYED -> !st.played && !inProgress
+            PlayFilter.IN_PROGRESS -> inProgress
+            PlayFilter.PLAYED -> st.played
+        }
+        dlOk && playOk
+    }
 
     init {
         refreshPlayStates()
@@ -280,6 +344,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             runCatching { repo.fetchFeed(p.feedUrl).episodes }.getOrDefault(emptyList())
                         }
                     }
+                    saveYouTubeChannels(history)
                     history to HistoryImport.match(history, shows)
                 }
                 val newlyPlayed = result.episodes.filter { playStates[it.id]?.played != true }
@@ -302,4 +367,196 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    // ---- Google Drive sync ----
+
+    var syncFileName by mutableStateOf<String?>(null)
+        private set
+    var syncStatus by mutableStateOf(sync.lastResult)
+        private set
+    var syncing by mutableStateOf(false)
+        private set
+    var autoSync by mutableStateOf(sync.auto)
+        private set
+    val syncConnected get() = syncFileName != null || sync.uri != null
+
+    fun refreshSyncInfo() {
+        viewModelScope.launch {
+            syncFileName = withContext(Dispatchers.IO) { sync.fileName() }
+            syncStatus = sync.lastResult
+        }
+    }
+
+    fun connectSync(uri: Uri) {
+        try {
+            sync.connect(uri)
+        } catch (e: Exception) {
+            syncStatus = "Couldn't use that file: ${e.message}"
+            return
+        }
+        refreshSyncInfo()
+        syncNow()
+    }
+
+    fun disconnectSync() {
+        sync.disconnect()
+        syncFileName = null
+        syncStatus = null
+    }
+
+    fun updateAutoSync(on: Boolean) {
+        sync.auto = on
+        autoSync = on
+    }
+
+    fun syncNow() {
+        if (sync.uri == null || syncing) return
+        viewModelScope.launch {
+            syncing = true
+            try {
+                sync.sync()
+                subs.clear()
+                subs.addAll(repo.loadSubs())
+                refreshPlayStates()
+            } catch (e: Exception) {
+                sync.recordFailure("Sync failed: ${e.message}")
+            } finally {
+                syncStatus = sync.lastResult
+                syncing = false
+            }
+        }
+    }
+
+    /** Called when the app opens or goes to the background. */
+    fun autoSyncIfEnabled() {
+        if (sync.auto && sync.uri != null) syncNow()
+    }
+
+    // ---- Discover ----
+
+    private val ytPrefs = app.getSharedPreferences("youtube_channels", android.content.Context.MODE_PRIVATE)
+
+    var region by mutableStateOf(
+        runCatching { Region.valueOf(filterPrefs.getString("region", "GB")!!) }.getOrDefault(Region.GB)
+    )
+        private set
+    var genre by mutableStateOf(GENRES[0])
+        private set
+    var chart by mutableStateOf<List<Podcast>>(emptyList())
+        private set
+    var chartLoading by mutableStateOf(false)
+        private set
+    var chartMessage by mutableStateOf<String?>(null)
+        private set
+    var fromYouTube by mutableStateOf<List<Suggestion>>(emptyList())
+        private set
+    var similar by mutableStateOf<List<Pair<String, List<Podcast>>>>(emptyList())
+        private set
+    var suggestionsLoading by mutableStateOf(false)
+        private set
+    private var chartJob: kotlinx.coroutines.Job? = null
+
+    /** Remembers which YouTube Music channels you play most (music "- Topic" channels skipped). */
+    private fun saveYouTubeChannels(history: List<HistEntry>) {
+        val counts = history.asSequence()
+            .filter { it.music }
+            .mapNotNull { it.channel?.trim() }
+            .filter { it.isNotEmpty() && !it.endsWith(" - Topic") }
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }.take(30)
+        val e = ytPrefs.edit().clear()
+        counts.forEach { e.putInt(it.key, it.value) }
+        e.apply()
+    }
+
+    fun openDiscover() {
+        navigate(Screen.Discover)
+        loadChart()
+        loadSuggestions()
+    }
+
+    fun updateRegion(r: Region) {
+        region = r
+        filterPrefs.edit().putString("region", r.name).apply()
+        loadChart()
+        loadSuggestions()
+    }
+
+    fun updateGenre(g: GenreOpt) {
+        genre = g
+        loadChart()
+    }
+
+    fun loadChart() {
+        chartJob?.cancel()
+        val r = region
+        val g = genre
+        chartJob = viewModelScope.launch {
+            chartLoading = true
+            chartMessage = null
+            try {
+                chart = repo.topChart(r.code, g.id).map { it.podcast }
+                if (chart.isEmpty()) chartMessage = "Apple has no ${g.label} chart for ${r.label}."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chart = emptyList()
+                chartMessage = "Couldn't load the chart: ${e.message}"
+            } finally {
+                chartLoading = false
+            }
+        }
+    }
+
+    private fun sameShow(a: String, b: String): Boolean {
+        val x = HistoryImport.normalize(a).removeSuffix("topic")
+        val y = HistoryImport.normalize(b).removeSuffix("topic")
+        if (x.length < 2 || y.length < 2) return false
+        return x == y || x.contains(y) || y.contains(x)
+    }
+
+    fun loadSuggestions() {
+        val r = region
+        val mySubs = subs.toList()
+        viewModelScope.launch {
+            suggestionsLoading = true
+            try {
+                // Shows you play on YouTube Music but haven't subscribed to here.
+                val channels = ytPrefs.all.mapNotNull { (k, v) -> (v as? Int)?.let { k to it } }
+                    .sortedByDescending { it.second }.take(15)
+                val yt = mutableListOf<Suggestion>()
+                for ((name, count) in channels) {
+                    if (mySubs.any { sameShow(it.title, name) || sameShow(it.author, name) }) continue
+                    val hits = runCatching { repo.search(name, r.code, 5) }.getOrDefault(emptyList())
+                    val hit = hits.firstOrNull { sameShow(it.title, name) || sameShow(it.author, name) } ?: continue
+                    if (mySubs.any { it.feedUrl == hit.feedUrl } || yt.any { it.podcast.feedUrl == hit.feedUrl }) continue
+                    yt += Suggestion(hit, "Played $count times on YouTube Music")
+                }
+                fromYouTube = yt
+
+                // Popular shows in the same genre as your subscriptions.
+                val sections = mutableListOf<Pair<String, List<Podcast>>>()
+                val seenGenres = mutableSetOf<Int>()
+                for (p in mySubs.take(5)) {
+                    if (sections.size >= 3) break
+                    val infos = runCatching { repo.searchDetailed(p.title, r.code, 10) }.getOrDefault(emptyList())
+                    val info = infos.firstOrNull { it.podcast.feedUrl == p.feedUrl }
+                        ?: infos.firstOrNull { sameShow(it.podcast.title, p.title) }
+                        ?: continue
+                    val gid = info.genreId ?: continue
+                    if (!seenGenres.add(gid)) continue
+                    val list = runCatching { repo.topChart(r.code, gid, 25) }.getOrDefault(emptyList())
+                        .map { it.podcast }
+                        .filter { s -> mySubs.none { it.feedUrl == s.feedUrl } }
+                        .take(10)
+                    if (list.isNotEmpty()) {
+                        sections += "Popular in ${info.genreName ?: "this genre"} · like ${p.title}" to list
+                    }
+                }
+                similar = sections
+            } finally {
+                suggestionsLoading = false
+            }
+        }
+    }
 }
+

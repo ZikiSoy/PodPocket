@@ -13,6 +13,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -52,6 +55,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -129,9 +133,12 @@ class MainActivity : ComponentActivity() {
             controller.value = c
             if (c != null) vm.restoreLast(c)
         }, ContextCompat.getMainExecutor(this))
+        vm.refreshSyncInfo()
+        vm.autoSyncIfEnabled()
     }
 
     override fun onStop() {
+        vm.autoSyncIfEnabled()
         controller.value = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -159,6 +166,8 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                         when (screen) {
                             Screen.Library -> "PodPocket"
                             Screen.Search -> "Find podcasts"
+                            Screen.Discover -> "Discover"
+                            Screen.Settings -> "Settings"
                             is Screen.Detail -> screen.podcast.title
                         },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -173,6 +182,9 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
                 actions = {
                     if (screen == Screen.Library) {
+                        IconButton(onClick = { vm.openDiscover() }) {
+                            Icon(Icons.Filled.Explore, contentDescription = "Discover")
+                        }
                         IconButton(onClick = { vm.navigate(Screen.Search) }) {
                             Icon(Icons.Filled.Search, contentDescription = "Search")
                         }
@@ -198,6 +210,10 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                                 )
                             }
                             DropdownMenuItem(
+                                text = { Text("Settings & sync") },
+                                onClick = { vm.navigate(Screen.Settings); menuOpen = false },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Import played status from YouTube Music") },
                                 onClick = { showImportHelp = true; menuOpen = false },
                             )
@@ -216,6 +232,8 @@ fun App(vm: AppViewModel, controller: MediaController?) {
             when (screen) {
                 Screen.Library -> LibraryScreen(vm)
                 Screen.Search -> SearchScreen(vm)
+                Screen.Discover -> DiscoverScreen(vm)
+                Screen.Settings -> SettingsScreen(vm, onImport = { showImportHelp = true })
                 is Screen.Detail -> DetailScreen(vm, screen.podcast, controller)
             }
         }
@@ -261,7 +279,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
 }
 
 @Composable
-fun PodcastRow(p: Podcast, onClick: () -> Unit) {
+fun PodcastRow(p: Podcast, note: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -278,6 +296,9 @@ fun PodcastRow(p: Podcast, onClick: () -> Unit) {
                     p.author, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (note != null) {
+                Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -296,6 +317,8 @@ fun LibraryScreen(vm: AppViewModel) {
             Text("Search for a show or paste its RSS link.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
             Button(onClick = { vm.navigate(Screen.Search) }) { Text("Find podcasts") }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { vm.openDiscover() }) { Text("Discover") }
         }
     } else {
         LazyColumn(Modifier.fillMaxSize()) {
@@ -343,6 +366,7 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
     }
 
     val playedCount = vm.episodes.count { vm.playStates[it.id]?.played == true }
+    val shown = vm.filteredEpisodes()
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -382,10 +406,19 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
+            FilterRow(DlFilter.entries, vm.dlFilter, { it.label }) { vm.updateDlFilter(it) }
+            FilterRow(PlayFilter.entries, vm.playFilter, { it.label }) { vm.updatePlayFilter(it) }
             HorizontalDivider()
+            if (shown.isEmpty() && vm.episodes.isNotEmpty()) {
+                Text(
+                    "No episodes match these filters.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
         }
-        items(vm.episodes, key = { it.id }) { ep ->
+        items(shown, key = { it.id }) { ep ->
             EpisodeRow(
                 ep = ep,
                 status = vm.statuses[ep.id] ?: DlStatus(DlState.NONE),
@@ -442,6 +475,23 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 TextButton(onClick = { showDownloadAll = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun <T> FilterRow(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (o in options) {
+            FilterChip(
+                selected = o == selected,
+                onClick = { onSelect(o) },
+                label = { Text(label(o)) },
+            )
+        }
     }
 }
 
