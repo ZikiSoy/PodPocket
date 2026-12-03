@@ -273,22 +273,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             error = null
             try {
                 val app = getApplication<Application>()
-                val (titles, matched) = withContext(Dispatchers.IO) {
-                    val titles = HistoryImport.readTitles(app.contentResolver, uri)
-                    val all = podcasts.flatMap { p ->
-                        repo.cachedEpisodes(p.feedUrl).ifEmpty {
+                val (history, result) = withContext(Dispatchers.IO) {
+                    val history = HistoryImport.readEntries(app.contentResolver, uri)
+                    val shows = podcasts.map { p ->
+                        p to repo.cachedEpisodes(p.feedUrl).ifEmpty {
                             runCatching { repo.fetchFeed(p.feedUrl).episodes }.getOrDefault(emptyList())
                         }
                     }
-                    titles to HistoryImport.match(titles, all)
+                    history to HistoryImport.match(history, shows)
                 }
-                store.setPlayed(matched.filter { playStates[it.id]?.played != true }.map { it.id }, true)
+                val newlyPlayed = result.episodes.filter { playStates[it.id]?.played != true }
+                store.setPlayed(newlyPlayed.map { it.id }, true)
                 refreshPlayStates()
-                importMessage = if (titles.isEmpty()) {
+                importMessage = if (history.isEmpty()) {
                     "No watch history found in that file. Choose the Takeout .zip or watch-history.json."
                 } else {
-                    "Read ${titles.size} history entries.\nMarked ${matched.size} episodes as played " +
-                        "across ${podcasts.size} subscribed podcasts."
+                    "Read ${history.size} history entries for ${podcasts.size} subscribed podcasts.\n\n" +
+                        "Matched ${result.episodes.size} episodes:\n" +
+                        "• ${result.byTitle} by exact title\n" +
+                        "• ${result.byNumber} by show + episode number\n" +
+                        "• ${result.bySimilar} by show + similar title\n\n" +
+                        "${newlyPlayed.size} were newly marked as played."
                 }
             } catch (e: Exception) {
                 importMessage = "Import failed: ${e.message}"

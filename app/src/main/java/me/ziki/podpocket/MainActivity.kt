@@ -235,8 +235,9 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                         "4. \"Multiple formats\" → set History to JSON (HTML also works)\n" +
                         "5. Create the export and download the .zip from the email\n" +
                         "6. Tap \"Choose file\" and pick that .zip (or watch-history.json)\n\n" +
-                        "Episodes of your subscribed podcasts whose titles match your history are " +
-                        "marked as played. Takeout doesn't include how far you got, only that you played it."
+                        "Episodes of your subscribed podcasts are matched by title, by show + episode number, " +
+                        "or by show + similar title, and " +
+                        "then marked as played. Takeout doesn't include how far you got, only that you played it."
                 )
             },
             confirmButton = {
