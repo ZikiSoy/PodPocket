@@ -234,23 +234,41 @@ fun prettyDuration(raw: String): String {
     return formatMs(secs * 1000)
 }
 
-fun prettyDate(raw: String): String {
-    if (raw.isBlank()) return ""
-    val patterns = listOf(
-        "EEE, d MMM yyyy HH:mm:ss Z",
-        "EEE, d MMM yyyy HH:mm:ss zzz",
-        "EEE, d MMM yyyy HH:mm Z",
-        "d MMM yyyy HH:mm:ss Z",
-    )
-    for (pat in patterns) {
+fun dateFormats(): List<SimpleDateFormat> = listOf(
+    "EEE, d MMM yyyy HH:mm:ss Z",
+    "EEE, d MMM yyyy HH:mm:ss zzz",
+    "EEE, d MMM yyyy HH:mm Z",
+    "d MMM yyyy HH:mm:ss Z",
+).map { SimpleDateFormat(it, Locale.US) }
+
+/** Parses an RSS pubDate into epoch millis, or null if the format is unknown. */
+fun parseTime(raw: String, formats: List<SimpleDateFormat> = dateFormats()): Long? {
+    if (raw.isBlank()) return null
+    for (f in formats) {
         try {
-            val d = SimpleDateFormat(pat, Locale.US).parse(raw.trim()) ?: continue
-            return SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(d)
+            val d = f.parse(raw.trim()) ?: continue
+            return d.time
         } catch (e: Exception) {
             // try next pattern
         }
     }
-    return raw.take(16)
+    return null
+}
+
+/** Oldest first, so "next episode" means the next one in the series. */
+fun chronological(list: List<Episode>): List<Episode> {
+    val formats = dateFormats()
+    val times = list.map { parseTime(it.pubDate, formats) }
+    return if (times.all { it != null }) {
+        list.zip(times).sortedBy { it.second }.map { it.first }
+    } else {
+        list.reversed() // most feeds list newest first
+    }
+}
+
+fun prettyDate(raw: String): String {
+    val t = parseTime(raw) ?: return raw.take(16)
+    return SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(java.util.Date(t))
 }
 
 fun prettySize(bytes: Long): String = when {

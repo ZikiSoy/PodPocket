@@ -7,12 +7,15 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,18 +33,24 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -115,7 +124,11 @@ class MainActivity : ComponentActivity() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val f = MediaController.Builder(this, token).buildAsync()
         controllerFuture = f
-        f.addListener({ controller.value = runCatching { f.get() }.getOrNull() }, ContextCompat.getMainExecutor(this))
+        f.addListener({
+            val c = runCatching { f.get() }.getOrNull()
+            controller.value = c
+            if (c != null) vm.restoreLast(c)
+        }, ContextCompat.getMainExecutor(this))
     }
 
     override fun onStop() {
@@ -126,23 +139,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-fun playEpisode(c: MediaController?, vm: AppViewModel, ep: Episode) {
-    c ?: return
-    if (c.currentMediaItem?.mediaId == ep.id) {
-        if (c.isPlaying) c.pause() else c.play()
-        return
-    }
-    c.currentMediaItem?.mediaId?.let { vm.savePosition(it, c.currentPosition, c.duration) }
-    c.setMediaItem(vm.mediaItemFor(ep), vm.savedPosition(ep.id))
-    c.prepare()
-    c.play()
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun App(vm: AppViewModel, controller: MediaController?) {
     val screen = vm.screen
     BackHandler(enabled = screen != Screen.Library) { vm.goBack() }
+    var menuOpen by remember { mutableStateOf(false) }
+    var showImportHelp by remember { mutableStateOf(false) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importHistory(uri)
+    }
 
     Scaffold(
         topBar = {
@@ -175,10 +182,31 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                         }
                     }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (screen is Screen.Detail) {
+                                DropdownMenuItem(
+                                    text = { Text("Mark all as played") },
+                                    onClick = { vm.setAllPlayed(true); menuOpen = false },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Mark all as unplayed") },
+                                    onClick = { vm.setAllPlayed(false); menuOpen = false },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Import played status from YouTube Music") },
+                                onClick = { showImportHelp = true; menuOpen = false },
+                            )
+                        }
+                    }
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller, vm) },
+        bottomBar = { MiniPlayer(controller) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -191,6 +219,43 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 is Screen.Detail -> DetailScreen(vm, screen.podcast, controller)
             }
         }
+    }
+
+    if (showImportHelp) {
+        AlertDialog(
+            onDismissRequest = { showImportHelp = false },
+            title = { Text("Import from YouTube Music") },
+            text = {
+                Text(
+                    "YouTube Music has no way for other apps to read your history, so this uses a " +
+                        "Google Takeout export:\n\n" +
+                        "1. Go to takeout.google.com\n" +
+                        "2. Tap \"Deselect all\", then tick \"YouTube and YouTube Music\"\n" +
+                        "3. \"All YouTube data included\" → keep only \"history\"\n" +
+                        "4. \"Multiple formats\" → set History to JSON (HTML also works)\n" +
+                        "5. Create the export and download the .zip from the email\n" +
+                        "6. Tap \"Choose file\" and pick that .zip (or watch-history.json)\n\n" +
+                        "Episodes of your subscribed podcasts whose titles match your history are " +
+                        "marked as played. Takeout doesn't include how far you got, only that you played it."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showImportHelp = false
+                    picker.launch(arrayOf("*/*"))
+                }) { Text("Choose file") }
+            },
+            dismissButton = { TextButton(onClick = { showImportHelp = false }) { Text("Cancel") } },
+        )
+    }
+
+    vm.importMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { vm.importMessage = null },
+            title = { Text("Import finished") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { vm.importMessage = null }) { Text("OK") } },
+        )
     }
 }
 
@@ -267,15 +332,16 @@ fun SearchScreen(vm: AppViewModel) {
 fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
     var showDownloadAll by remember { mutableStateOf(false) }
 
-    // Keep progress bars moving while downloads run.
+    // Keep download progress and listening progress up to date.
     LaunchedEffect(p.feedUrl) {
         while (true) {
             delay(1500)
             if (vm.hasActiveDownloads()) vm.refreshStatuses()
+            vm.refreshPlayStates()
         }
     }
 
-    val remaining = vm.notDownloaded()
+    val playedCount = vm.episodes.count { vm.playStates[it.id]?.played == true }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -289,15 +355,14 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                         Text(p.author, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                     }
                     Text(
-                        "${vm.episodes.size} episodes · ${vm.downloadedCount()} downloaded",
+                        "${vm.episodes.size} episodes · $playedCount played · ${vm.downloadedCount()} downloaded",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val subscribed = vm.isSubscribed(p)
-                if (subscribed) {
+                if (vm.isSubscribed(p)) {
                     OutlinedButton(onClick = { vm.toggleSubscription(p) }) { Text("Unsubscribe") }
                 } else {
                     Button(onClick = { vm.toggleSubscription(p) }) { Text("Subscribe") }
@@ -309,7 +374,7 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                         Text("Cancel downloads")
                     }
                 } else {
-                    OutlinedButton(onClick = { showDownloadAll = true }, enabled = remaining.isNotEmpty()) {
+                    OutlinedButton(onClick = { showDownloadAll = true }, enabled = vm.notDownloaded().isNotEmpty()) {
                         Icon(Icons.Filled.Download, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
                         Text("Download all")
@@ -323,10 +388,12 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
             EpisodeRow(
                 ep = ep,
                 status = vm.statuses[ep.id] ?: DlStatus(DlState.NONE),
-                onPlay = { playEpisode(controller, vm, ep) },
+                play = vm.playStates[ep.id] ?: EpState(),
+                onPlay = { vm.play(controller, ep) },
                 onDownload = { vm.download(ep) },
                 onCancel = { vm.cancel(ep) },
                 onDelete = { vm.deleteDownload(ep) },
+                onSetPlayed = { vm.setPlayed(ep, it) },
             )
             HorizontalDivider()
         }
@@ -334,6 +401,8 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
 
     if (showDownloadAll) {
         var wifiOnly by remember { mutableStateOf(true) }
+        var skipPlayed by remember { mutableStateOf(true) }
+        val remaining = vm.notDownloaded(skipPlayed)
         val totalBytes = remaining.sumOf { it.sizeBytes }
         AlertDialog(
             onDismissRequest = { showDownloadAll = false },
@@ -350,13 +419,23 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                         Checkbox(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
                         Text("Only download on Wi-Fi")
                     }
+                    Row(
+                        Modifier.fillMaxWidth().clickable { skipPlayed = !skipPlayed },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = skipPlayed, onCheckedChange = { skipPlayed = it })
+                        Text("Skip episodes already played")
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    vm.downloadAll(wifiOnly)
-                    showDownloadAll = false
-                }) { Text("Download") }
+                TextButton(
+                    enabled = remaining.isNotEmpty(),
+                    onClick = {
+                        vm.downloadAll(wifiOnly, skipPlayed)
+                        showDownloadAll = false
+                    },
+                ) { Text("Download") }
             },
             dismissButton = {
                 TextButton(onClick = { showDownloadAll = false }) { Text("Cancel") }
@@ -369,23 +448,49 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
 fun EpisodeRow(
     ep: Episode,
     status: DlStatus,
+    play: EpState,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
+    onSetPlayed: (Boolean) -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val inProgress = !play.played && play.positionMs > 0 && play.durationMs > 0
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(start = 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(ep.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val meta = listOf(
-                prettyDate(ep.pubDate),
-                prettyDuration(ep.duration),
-                if (status.state == DlState.DONE) "Downloaded" else "",
-            ).filter { it.isNotBlank() }.joinToString(" · ")
-            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                ep.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = if (play.played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (play.played) {
+                    Icon(
+                        Icons.Filled.CheckCircle, contentDescription = "Played",
+                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                val meta = listOf(
+                    prettyDate(ep.pubDate),
+                    when {
+                        play.played -> "Played"
+                        inProgress -> "${formatMs(play.durationMs - play.positionMs)} left"
+                        else -> prettyDuration(ep.duration)
+                    },
+                    if (status.state == DlState.DONE) "Downloaded" else "",
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (inProgress) {
+                LinearProgressIndicator(
+                    progress = { (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(0.5f).padding(top = 4.dp),
+                )
+            }
             when (status.state) {
                 DlState.DOWNLOADING -> LinearProgressIndicator(
                     progress = { status.progress },
@@ -414,25 +519,28 @@ fun EpisodeRow(
             }
         }
         IconButton(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, contentDescription = "Play") }
+        Box {
+            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
+                    onClick = { onSetPlayed(!play.played); menuOpen = false },
+                )
+            }
+        }
     }
 }
 
 private val SPEEDS = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 0.8f)
 
 @Composable
-fun MiniPlayer(controller: MediaController?, vm: AppViewModel) {
+fun MiniPlayer(controller: MediaController?) {
     if (controller == null) return
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(controller) {
-        var n = 0
         while (true) {
             delay(500)
             tick++
-            n++
-            val id = controller.currentMediaItem?.mediaId
-            if (id != null && controller.isPlaying && n % 10 == 0) {
-                vm.savePosition(id, controller.currentPosition, controller.duration)
-            }
         }
     }
     @Suppress("UNUSED_VARIABLE") val t = tick // re-read player state every tick
@@ -463,19 +571,26 @@ fun MiniPlayer(controller: MediaController?, vm: AppViewModel) {
                 },
                 enabled = dur > 0,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 val shownPos = dragging?.let { (it * dur).toLong() } ?: pos
-                Text(
-                    "${formatMs(shownPos)} / ${formatMs(dur)}",
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
-                )
+                Text(formatMs(shownPos), style = MaterialTheme.typography.bodySmall)
+                Text("-" + formatMs((dur - shownPos).coerceAtLeast(0)), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 TextButton(onClick = {
                     val i = SPEEDS.indexOfFirst { kotlin.math.abs(it - speed) < 0.01f }
                     controller.setPlaybackSpeed(SPEEDS[(i + 1) % SPEEDS.size])
                 }) {
-                    val label = if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
-                    Text(label)
+                    Text(if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x")
                 }
+                IconButton(
+                    onClick = { controller.seekToPreviousMediaItem() },
+                    enabled = controller.hasPreviousMediaItem(),
+                ) { Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous episode") }
                 IconButton(onClick = { controller.seekBack() }) {
                     Icon(Icons.Filled.Replay10, contentDescription = "Back 10 seconds")
                 }
@@ -488,6 +603,10 @@ fun MiniPlayer(controller: MediaController?, vm: AppViewModel) {
                 IconButton(onClick = { controller.seekForward() }) {
                     Icon(Icons.Filled.Forward30, contentDescription = "Forward 30 seconds")
                 }
+                IconButton(
+                    onClick = { controller.seekToNextMediaItem() },
+                    enabled = controller.hasNextMediaItem(),
+                ) { Icon(Icons.Filled.SkipNext, contentDescription = "Next episode") }
             }
         }
     }

@@ -1,24 +1,52 @@
 package me.ziki.podpocket
 
 import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 
-/** Background playback with notification + lock-screen + Bluetooth controls. */
+private const val CMD_SEEK_BACK = "me.ziki.podpocket.SEEK_BACK"
+private const val CMD_SEEK_FORWARD = "me.ziki.podpocket.SEEK_FORWARD"
+
+/**
+ * Background playback with notification + lock-screen + Bluetooth controls:
+ * previous / next episode, back 10 s, forward 30 s.
+ * Also saves each episode's progress every few seconds while playing.
+ */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private lateinit var store: PlayStateStore
+    private val handler = Handler(Looper.getMainLooper())
+    private val saver = object : Runnable {
+        override fun run() {
+            saveCurrent()
+            handler.postDelayed(this, 5_000)
+        }
+    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        store = PlayStateStore(this)
+
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
@@ -34,18 +62,117 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(30_000)
+            // "Previous" always goes to the previous episode instead of restarting the current one.
+            .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE / 4)
             .build()
-        session = MediaSession.Builder(this, player).build()
+        player.addListener(stateListener(player))
+
+        val seekBack = SessionCommand(CMD_SEEK_BACK, Bundle.EMPTY)
+        val seekForward = SessionCommand(CMD_SEEK_FORWARD, Bundle.EMPTY)
+
+        val s = MediaSession.Builder(this, player)
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult {
+                    val base = super.onConnect(session, controller)
+                    val cmds = base.availableSessionCommands.buildUpon().add(seekBack).add(seekForward).build()
+                    return MediaSession.ConnectionResult.accept(cmds, base.availablePlayerCommands)
+                }
+
+                override fun onCustomCommand(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    customCommand: SessionCommand,
+                    args: Bundle,
+                ): ListenableFuture<SessionResult> {
+                    when (customCommand.customAction) {
+                        CMD_SEEK_BACK -> session.player.seekBack()
+                        CMD_SEEK_FORWARD -> session.player.seekForward()
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            })
+            .build()
+
+        // Extra buttons in the notification / lock screen (alongside previous, play/pause, next).
+        @Suppress("DEPRECATION")
+        s.setCustomLayout(
+            ImmutableList.of(
+                CommandButton.Builder()
+                    .setDisplayName("Back 10 seconds")
+                    .setIconResId(R.drawable.ic_rewind)
+                    .setSessionCommand(seekBack)
+                    .build(),
+                CommandButton.Builder()
+                    .setDisplayName("Forward 30 seconds")
+                    .setIconResId(R.drawable.ic_forward)
+                    .setSessionCommand(seekForward)
+                    .build(),
+            )
+        )
+        session = s
+    }
+
+    private fun stateListener(player: ExoPlayer) = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            handler.removeCallbacks(saver)
+            if (isPlaying) handler.postDelayed(saver, 5_000) else saveCurrent()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            val oldId = oldPosition.mediaItem?.mediaId ?: return
+            if (oldId == newPosition.mediaItem?.mediaId) return // seek within the same episode
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                store.setPlayed(oldId, true) // finished and moved on to the next episode
+            } else {
+                store.savePosition(oldId, oldPosition.positionMs, -1)
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val id = mediaItem?.mediaId ?: return
+            store.lastEpisodeId = id
+            // The app sets the start position itself when it starts a new queue.
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
+            val st = store.get(id)
+            if (st.played) {
+                store.setPlayed(id, false) // listening again from the start
+            } else if (st.positionMs > 0) {
+                player.seekTo(st.positionMs) // resume where you left off
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                player.currentMediaItem?.mediaId?.let { store.setPlayed(it, true) }
+            }
+        }
+    }
+
+    private fun saveCurrent() {
+        val p = session?.player ?: return
+        val id = p.currentMediaItem?.mediaId ?: return
+        if (p.playbackState == Player.STATE_ENDED) return
+        store.savePosition(id, p.currentPosition, p.duration)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        saveCurrent()
         val player = session?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(saver)
+        saveCurrent()
         session?.run {
             player.release()
             release()
