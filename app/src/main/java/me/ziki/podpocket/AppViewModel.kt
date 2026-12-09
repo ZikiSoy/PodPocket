@@ -273,6 +273,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return MediaItem.Builder()
             .setMediaId(ep.id)
             .setUri(uri)
+            // Stable cache key: feed URLs often carry changing tracking/redirect params.
+            .setCustomCacheKey(ep.id)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(ep.title)
