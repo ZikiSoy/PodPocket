@@ -108,6 +108,17 @@ class PlaybackService : MediaSessionService() {
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
+
+                // Play pressed while the app was closed (home-screen / system media controls,
+                // Bluetooth or headset button): reload the last episode and carry on from there.
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    val resumed = lastQueue()
+                        ?: return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
+                    return Futures.immediateFuture(resumed)
+                }
             })
             .build()
 
@@ -168,6 +179,21 @@ class PlaybackService : MediaSessionService() {
                 player.currentMediaItem?.mediaId?.let { store.setPlayed(it, true) }
             }
         }
+    }
+
+    /** The last played show's queue, positioned at the last episode and where it was left off. */
+    private fun lastQueue(): MediaSession.MediaItemsWithStartPosition? {
+        val feed = store.lastFeedUrl ?: return null
+        val id = store.lastEpisodeId ?: return null
+        val queue = chronological(Repo(this).cachedEpisodes(feed))
+        val index = queue.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val downloads = Downloads(this)
+        return MediaSession.MediaItemsWithStartPosition(
+            queue.map { episodeMediaItem(it, downloads) },
+            index,
+            store.startPosition(id),
+        )
     }
 
     private fun saveCurrent() {

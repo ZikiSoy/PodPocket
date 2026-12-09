@@ -268,22 +268,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Playback ----
 
-    private fun mediaItemFor(ep: Episode): MediaItem {
-        val uri = if (downloads.isDownloaded(ep)) Uri.fromFile(downloads.fileFor(ep)) else Uri.parse(ep.audioUrl)
-        return MediaItem.Builder()
-            .setMediaId(ep.id)
-            .setUri(uri)
-            // Stable cache key: feed URLs often carry changing tracking/redirect params.
-            .setCustomCacheKey(ep.id)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(ep.title)
-                    .setArtist(ep.podcastTitle)
-                    .setArtworkUri(ep.imageUrl?.let { Uri.parse(it) })
-                    .build()
-            )
-            .build()
-    }
+    private fun mediaItemFor(ep: Episode): MediaItem = episodeMediaItem(ep, downloads)
 
     /** Plays an episode with the whole show queued (oldest first), so previous/next work. */
     fun play(c: MediaController?, ep: Episode) {
