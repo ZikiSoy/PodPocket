@@ -71,6 +71,13 @@ fun sha1(s: String): String =
 
 /** Simple HTTP GET that also follows http<->https redirects (common with podcast trackers). */
 object Net {
+    /** True when the phone has a working internet connection. */
+    fun isOnline(ctx: android.content.Context): Boolean {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     fun get(url: String): ByteArray {
         var current = url
         repeat(8) {
@@ -353,4 +360,17 @@ fun prettySize(bytes: Long): String = when {
     bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1e9)
     bytes >= 1_000_000L -> "%.0f MB".format(bytes / 1e6)
     else -> "%.0f KB".format(bytes / 1e3)
+}
+
+/** Failures caused by having no (or a bad) connection — these are shown quietly, not as errors. */
+fun isNetworkError(e: Throwable): Boolean {
+    var t: Throwable? = e
+    while (t != null) {
+        if (t is java.net.UnknownHostException || t is java.net.ConnectException ||
+            t is java.net.SocketTimeoutException || t is java.net.NoRouteToHostException ||
+            t is java.net.SocketException || t is javax.net.ssl.SSLException
+        ) return true
+        t = t.cause
+    }
+    return false
 }

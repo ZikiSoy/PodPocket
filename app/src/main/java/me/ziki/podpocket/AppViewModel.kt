@@ -141,7 +141,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 results = repo.search(q)
                 if (results.isEmpty()) error = "No podcasts found"
             } catch (e: Exception) {
-                error = "Search failed: ${e.message}"
+                // No internet: just show nothing rather than a connection error.
+                if (!isNetworkError(e)) error = "Search failed: ${e.message}"
             } finally {
                 loading = false
             }
@@ -157,6 +158,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh(p: Podcast) {
+        if (!Net.isOnline(getApplication())) return // offline: keep showing the cached episodes quietly
         viewModelScope.launch {
             loading = true
             error = null
@@ -180,7 +182,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     repo.saveSubs(subs.toList())
                 }
             } catch (e: Exception) {
-                error = "Couldn't load feed: ${e.message}"
+                if (!isNetworkError(e)) error = "Couldn't load feed: ${e.message}"
             } finally {
                 loading = false
             }
@@ -405,7 +407,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 subs.addAll(repo.loadSubs())
                 refreshPlayStates()
             } catch (e: Exception) {
-                sync.recordFailure("Sync failed: ${e.message}")
+                if (!isNetworkError(e)) sync.recordFailure("Sync failed: ${e.message}")
             } finally {
                 syncStatus = sync.lastResult
                 syncing = false
@@ -487,7 +489,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 chart = emptyList()
-                chartMessage = "Couldn't load the chart: ${e.message}"
+                chartMessage = if (isNetworkError(e)) null else "Couldn't load the chart: ${e.message}"
             } finally {
                 chartLoading = false
             }

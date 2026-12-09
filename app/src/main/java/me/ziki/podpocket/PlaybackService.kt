@@ -86,6 +86,7 @@ class PlaybackService : MediaSessionService() {
         val seekForward = SessionCommand(CMD_SEEK_FORWARD, Bundle.EMPTY)
 
         val s = MediaSession.Builder(this, player)
+            .setBitmapLoader(CachedBitmapLoader(this))
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(
                     session: MediaSession,
