@@ -89,6 +89,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.compose.AsyncImage
@@ -222,7 +223,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller) },
+        bottomBar = { MiniPlayer(controller, vm.playStates) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -585,7 +586,7 @@ fun EpisodeRow(
 private val SPEEDS = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 0.8f)
 
 @Composable
-fun MiniPlayer(controller: MediaController?) {
+fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
     if (controller == null) return
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(controller) {
@@ -598,8 +599,16 @@ fun MiniPlayer(controller: MediaController?) {
     if (controller.currentMediaItem == null) return
 
     val md = controller.mediaMetadata
-    val dur = controller.duration.takeIf { it > 0 } ?: 0L
-    val pos = controller.currentPosition
+    // Until the audio has loaded the player doesn't know the length yet (and may report 0),
+    // so show the saved progress meanwhile instead of jumping from 0.
+    val st = controller.currentMediaItem?.mediaId?.let { saved[it] }
+    val live = controller.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+    val dur = live ?: st?.durationMs?.takeIf { it > 0 } ?: 0L
+    val pos = if (live == null && controller.currentPosition <= 0 && st != null && !st.played) {
+        st.positionMs
+    } else {
+        controller.currentPosition
+    }
     var dragging by remember { mutableStateOf<Float?>(null) }
     val speed = controller.playbackParameters.speed
 
