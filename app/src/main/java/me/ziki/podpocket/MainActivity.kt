@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
@@ -465,11 +467,13 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
             ) {
                 DropdownChip(
                     options = PlayFilter.entries, selected = vm.playFilter, isDefault = vm.playFilter == PlayFilter.ALL,
-                    label = { if (it == PlayFilter.ALL) "All episodes" else it.label },
+                    icon = Icons.Outlined.Headphones, label = { it.label },
+                    modifier = Modifier.weight(1f),
                 ) { vm.updatePlayFilter(it) }
                 DropdownChip(
                     options = DlFilter.entries, selected = vm.dlFilter, isDefault = vm.dlFilter == DlFilter.ALL,
-                    label = { if (it == DlFilter.ALL) "Any download" else it.label },
+                    icon = Icons.Outlined.FileDownload, label = { it.label },
+                    modifier = Modifier.weight(1f),
                 ) { vm.updateDlFilter(it) }
             }
             HorizontalDivider()
@@ -540,28 +544,48 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
     }
 }
 
-/** A filter chip that shows the current choice and opens a menu of the others. */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * A filter button that shows the current choice and opens a menu of the others.
+ * Icon left, label, arrow pinned right, so two of them side by side line up neatly.
+ */
 @Composable
 fun <T> DropdownChip(
     options: List<T>,
     selected: T,
     isDefault: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: (T) -> String,
+    modifier: Modifier = Modifier,
     onSelect: (T) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        FilterChip(
-            selected = !isDefault,
+    val active = !isDefault
+    val fg = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(modifier) {
+        Surface(
             onClick = { open = true },
-            label = { Text(label(selected)) },
-            trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null, Modifier.size(18.dp)) },
-        )
+            shape = RoundedCornerShape(10.dp),
+            color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.height(36.dp).padding(start = 12.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    label(selected), style = MaterialTheme.typography.labelLarge, color = fg,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = fg, modifier = Modifier.size(20.dp))
+            }
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (o in options) {
                 DropdownMenuItem(
                     text = { Text(label(o)) },
+                    trailingIcon = { if (o == selected) Icon(Icons.Filled.Check, contentDescription = "Selected") },
                     onClick = { onSelect(o); open = false },
                 )
             }
