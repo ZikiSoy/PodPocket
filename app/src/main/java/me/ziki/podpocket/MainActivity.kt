@@ -34,6 +34,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Bookmark
@@ -481,7 +492,6 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 onDelete = { vm.deleteDownload(ep) },
                 onSetPlayed = { vm.setPlayed(ep, it) },
             )
-            HorizontalDivider()
         }
     }
 
@@ -576,6 +586,11 @@ fun <T> FilterRow(options: List<T>, selected: T, label: (T) -> String, onSelect:
     }
 }
 
+/**
+ * One episode: artwork | date, title, and a bottom row with a play pill (time / time left /
+ * played) and, at the far right, fixed-size icon slots for download state and more actions,
+ * so the icons line up from row to row.
+ */
 @Composable
 fun EpisodeRow(
     ep: Episode,
@@ -589,78 +604,129 @@ fun EpisodeRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val inProgress = !play.played && play.positionMs > 0 && play.durationMs > 0
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(start = 16.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().clickable(onClick = onPlay)
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Artwork(ep.imageUrl, 48.dp, corner = 6.dp)
-        Spacer(Modifier.width(12.dp))
+        Artwork(ep.imageUrl, 56.dp, corner = 8.dp)
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
+            Text(prettyDate(ep.pubDate), style = MaterialTheme.typography.labelSmall, color = muted)
             Text(
                 ep.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                color = if (play.played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                color = if (play.played) muted else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(end = 8.dp),
             )
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (play.played) {
-                    Icon(
-                        Icons.Filled.CheckCircle, contentDescription = "Played",
-                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                val meta = listOf(
-                    prettyDate(ep.pubDate),
-                    when {
+                PlayPill(
+                    played = play.played,
+                    text = when {
                         play.played -> "Played"
                         inProgress -> "${formatMs(play.durationMs - play.positionMs)} left"
-                        else -> prettyDuration(ep.duration)
+                        else -> prettyDuration(ep.duration).ifBlank { "Play" }
                     },
-                    if (status.state == DlState.DONE) "Downloaded" else "",
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (inProgress) {
-                LinearProgressIndicator(
-                    progress = { (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(0.5f).padding(top = 4.dp),
+                    progress = if (inProgress) (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) else null,
+                    onClick = onPlay,
                 )
-            }
-            when (status.state) {
-                DlState.DOWNLOADING -> LinearProgressIndicator(
-                    progress = { status.progress },
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                )
-                DlState.QUEUED -> Text(
-                    "Waiting to download…", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                DlState.FAILED -> Text(
-                    "Download failed — tap ↓ to retry", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                else -> {}
+                Spacer(Modifier.weight(1f))
+                DownloadSlot(status, onDownload = onDownload, onCancel = onCancel)
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = muted)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
+                            leadingIcon = {
+                                Icon(if (play.played) Icons.Filled.RemoveDone else Icons.Filled.DoneAll, null)
+                            },
+                            onClick = { onSetPlayed(!play.played); menuOpen = false },
+                        )
+                        when (status.state) {
+                            DlState.DONE -> DropdownMenuItem(
+                                text = { Text("Delete download") },
+                                leadingIcon = { Icon(Icons.Filled.DeleteOutline, null) },
+                                onClick = { onDelete(); menuOpen = false },
+                            )
+                            DlState.QUEUED, DlState.DOWNLOADING -> DropdownMenuItem(
+                                text = { Text("Cancel download") },
+                                leadingIcon = { Icon(Icons.Filled.Close, null) },
+                                onClick = { onCancel(); menuOpen = false },
+                            )
+                            else -> DropdownMenuItem(
+                                text = { Text("Download") },
+                                leadingIcon = { Icon(Icons.Filled.Download, null) },
+                                onClick = { onDownload(); menuOpen = false },
+                            )
+                        }
+                    }
+                }
             }
         }
-        when (status.state) {
-            DlState.NONE, DlState.FAILED -> IconButton(onClick = onDownload) {
-                Icon(Icons.Filled.Download, contentDescription = "Download")
-            }
-            DlState.QUEUED, DlState.DOWNLOADING -> IconButton(onClick = onCancel) {
-                Icon(Icons.Filled.Close, contentDescription = "Cancel download")
-            }
-            DlState.DONE -> IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete download")
+    }
+}
+
+/** Tonal pill: ▶ 41:16 / ▶ 12:30 left (with a thin progress line) / ✓ Played. */
+@Composable
+fun PlayPill(played: Boolean, text: String, progress: Float?, onClick: () -> Unit) {
+    val bg = if (played) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.secondaryContainer
+    val fg = if (played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSecondaryContainer
+    val bar = MaterialTheme.colorScheme.primary
+    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = bg) {
+        Row(
+            Modifier.height(30.dp)
+                .drawBehind {
+                    // Listening progress as a thin line along the bottom of the pill.
+                    if (progress != null) {
+                        val h = 2.dp.toPx()
+                        drawRect(bar, topLeft = Offset(0f, size.height - h), size = Size(size.width * progress, h))
+                    }
+                }
+                .padding(start = 8.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (played) Icons.Filled.CheckCircle else Icons.Filled.PlayArrow,
+                contentDescription = null, tint = fg, modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(text, style = MaterialTheme.typography.labelMedium, color = fg)
+        }
+    }
+}
+
+/** Download state as one icon in a fixed 40 dp slot; tapping it does the obvious next step. */
+@Composable
+fun DownloadSlot(status: DlStatus, onDownload: () -> Unit, onCancel: () -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val m = Modifier.size(40.dp)
+    when (status.state) {
+        DlState.NONE -> IconButton(onClick = onDownload, modifier = m) {
+            Icon(Icons.Outlined.FileDownload, contentDescription = "Download", tint = muted)
+        }
+        DlState.QUEUED -> IconButton(onClick = onCancel, modifier = m) {
+            Icon(Icons.Outlined.Schedule, contentDescription = "Waiting to download — tap to cancel", tint = muted)
+        }
+        DlState.DOWNLOADING -> IconButton(onClick = onCancel, modifier = m) {
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { status.progress }, modifier = Modifier.size(22.dp), strokeWidth = 2.dp,
+                )
+                Icon(Icons.Filled.Stop, contentDescription = "Downloading — tap to cancel", Modifier.size(12.dp))
             }
         }
-        IconButton(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, contentDescription = "Play") }
-        Box {
-            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
-                    onClick = { onSetPlayed(!play.played); menuOpen = false },
-                )
-            }
+        DlState.DONE -> Box(m, contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Filled.DownloadDone, contentDescription = "Downloaded",
+                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp),
+            )
+        }
+        DlState.FAILED -> IconButton(onClick = onDownload, modifier = m) {
+            Icon(Icons.Outlined.ErrorOutline, contentDescription = "Download failed — tap to retry",
+                tint = MaterialTheme.colorScheme.error)
         }
     }
 }
