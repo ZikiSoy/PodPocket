@@ -201,7 +201,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshStatuses() {
         val eps = episodes
         viewModelScope.launch {
-            statuses = withContext(Dispatchers.IO) { downloads.statuses(eps) }
+            val fresh = withContext(Dispatchers.IO) { downloads.statuses(eps) }
+            if (fresh != statuses) statuses = fresh
         }
     }
 
@@ -254,8 +255,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Play state ----
 
+    /**
+     * Re-reads listening progress off the main thread, and only touches the UI state when
+     * something actually changed — the show page polls this, and swapping in a fresh map
+     * every time made the whole list recompose (and stutter while scrolling).
+     */
     fun refreshPlayStates() {
-        playStates = store.all()
+        viewModelScope.launch {
+            val fresh = withContext(Dispatchers.IO) { store.all() }
+            if (fresh != playStates) playStates = fresh
+        }
     }
 
     fun setPlayed(ep: Episode, played: Boolean) {

@@ -380,8 +380,16 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
         }
     }
 
-    val playedCount = vm.episodes.count { vm.playStates[it.id]?.played == true }
-    val shown = vm.filteredEpisodes()
+    // Work out counts and the filtered list only when their inputs change, not on every frame.
+    val eps = vm.episodes
+    val states = vm.playStates
+    val statuses = vm.statuses
+    val playedCount = remember(eps, states) { eps.count { states[it.id]?.played == true } }
+    val shown = remember(eps, states, statuses, vm.dlFilter, vm.playFilter) { vm.filteredEpisodes() }
+    val lastUnfinished = remember(eps, states) {
+        eps.filter { states[it.id]?.let { st -> !st.played && st.positionMs > 0 } == true }
+            .maxByOrNull { states[it.id]?.updatedAt ?: 0L }
+    }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             // Header: artwork, author + counts, and the two actions as icons.
@@ -425,10 +433,8 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
 
             // "Continue" — only when something from another show (or nothing) is loaded in the player.
             val currentId = controller?.currentMediaItem?.mediaId
-            val playingThisShow = currentId != null && vm.episodes.any { it.id == currentId }
-            val resume = if (playingThisShow) null else vm.episodes
-                .filter { vm.playStates[it.id]?.let { st -> !st.played && st.positionMs > 0 } == true }
-                .maxByOrNull { vm.playStates[it.id]?.updatedAt ?: 0L }
+            val playingThisShow = currentId != null && remember(eps, currentId) { eps.any { it.id == currentId } }
+            val resume = if (playingThisShow) null else lastUnfinished
             if (resume != null) {
                 val st = vm.playStates[resume.id] ?: EpState()
                 Surface(
@@ -485,7 +491,7 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 )
             }
         }
-        items(shown, key = { it.id }) { ep ->
+        items(shown, key = { it.id }, contentType = { "episode" }) { ep ->
             EpisodeRow(
                 ep = ep,
                 status = vm.statuses[ep.id] ?: DlStatus(DlState.NONE),

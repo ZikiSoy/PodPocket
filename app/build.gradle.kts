@@ -27,8 +27,11 @@ android {
     }
 
     buildTypes {
+        // Release build: not debuggable and optimised by R8 — Compose lists scroll far
+        // more smoothly than in a debug build.
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
