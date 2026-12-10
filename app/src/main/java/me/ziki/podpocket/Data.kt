@@ -353,7 +353,11 @@ fun chronological(list: List<Episode>): List<Episode> {
 
 fun prettyDate(raw: String): String {
     val t = parseTime(raw) ?: return raw.take(16)
-    return SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(java.util.Date(t))
+    val thisYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    val year = java.util.Calendar.getInstance().apply { timeInMillis = t }.get(java.util.Calendar.YEAR)
+    // Short dates: "10 Sept" this year, "10 Sept 2025" for older ones.
+    val pattern = if (year == thisYear) "d MMM" else "d MMM yyyy"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(java.util.Date(t))
 }
 
 fun prettySize(bytes: Long): String = when {

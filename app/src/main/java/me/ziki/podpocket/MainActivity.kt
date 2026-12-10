@@ -607,93 +607,72 @@ fun EpisodeRow(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onPlay)
-            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.Top,
+            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(ep.imageUrl, 56.dp, corner = 8.dp)
-        Spacer(Modifier.width(14.dp))
+        Artwork(ep.imageUrl, 48.dp, corner = 6.dp)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(prettyDate(ep.pubDate), style = MaterialTheme.typography.labelSmall, color = muted)
             Text(
-                ep.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                ep.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (play.played) muted else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(end = 8.dp),
             )
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PlayPill(
-                    played = play.played,
-                    text = when {
-                        play.played -> "Played"
-                        inProgress -> "${formatMs(play.durationMs - play.positionMs)} left"
-                        else -> prettyDuration(ep.duration).ifBlank { "Play" }
-                    },
-                    progress = if (inProgress) (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) else null,
-                    onClick = onPlay,
+            // Meta line: [✓ played] date · duration / time left, with a short progress bar when in progress.
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                if (play.played) {
+                    Icon(
+                        Icons.Filled.CheckCircle, contentDescription = "Played",
+                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                val time = when {
+                    inProgress -> "${formatMs(play.durationMs - play.positionMs)} left"
+                    else -> prettyDuration(ep.duration)
+                }
+                Text(
+                    listOf(prettyDate(ep.pubDate), time).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1,
                 )
-                Spacer(Modifier.weight(1f))
-                DownloadSlot(status, onDownload = onDownload, onCancel = onCancel)
-                Box {
-                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = muted)
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
-                            leadingIcon = {
-                                Icon(if (play.played) Icons.Filled.RemoveDone else Icons.Filled.DoneAll, null)
-                            },
-                            onClick = { onSetPlayed(!play.played); menuOpen = false },
-                        )
-                        when (status.state) {
-                            DlState.DONE -> DropdownMenuItem(
-                                text = { Text("Delete download") },
-                                leadingIcon = { Icon(Icons.Filled.DeleteOutline, null) },
-                                onClick = { onDelete(); menuOpen = false },
-                            )
-                            DlState.QUEUED, DlState.DOWNLOADING -> DropdownMenuItem(
-                                text = { Text("Cancel download") },
-                                leadingIcon = { Icon(Icons.Filled.Close, null) },
-                                onClick = { onCancel(); menuOpen = false },
-                            )
-                            else -> DropdownMenuItem(
-                                text = { Text("Download") },
-                                leadingIcon = { Icon(Icons.Filled.Download, null) },
-                                onClick = { onDownload(); menuOpen = false },
-                            )
-                        }
-                    }
+                if (inProgress) {
+                    Spacer(Modifier.width(8.dp))
+                    LinearProgressIndicator(
+                        progress = { (play.positionMs.toFloat() / play.durationMs).coerceIn(0f, 1f) },
+                        modifier = Modifier.width(40.dp).height(3.dp),
+                    )
                 }
             }
         }
-    }
-}
-
-/** Tonal pill: ▶ 41:16 / ▶ 12:30 left (with a thin progress line) / ✓ Played. */
-@Composable
-fun PlayPill(played: Boolean, text: String, progress: Float?, onClick: () -> Unit) {
-    val bg = if (played) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.secondaryContainer
-    val fg = if (played) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSecondaryContainer
-    val bar = MaterialTheme.colorScheme.primary
-    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = bg) {
-        Row(
-            Modifier.height(30.dp)
-                .drawBehind {
-                    // Listening progress as a thin line along the bottom of the pill.
-                    if (progress != null) {
-                        val h = 2.dp.toPx()
-                        drawRect(bar, topLeft = Offset(0f, size.height - h), size = Size(size.width * progress, h))
-                    }
+        // Fixed 40 dp slots on the right, so the icons line up from row to row.
+        DownloadSlot(status, onDownload = onDownload, onCancel = onCancel)
+        Box {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = muted)
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
+                    leadingIcon = { Icon(if (play.played) Icons.Filled.RemoveDone else Icons.Filled.DoneAll, null) },
+                    onClick = { onSetPlayed(!play.played); menuOpen = false },
+                )
+                when (status.state) {
+                    DlState.DONE -> DropdownMenuItem(
+                        text = { Text("Delete download") },
+                        leadingIcon = { Icon(Icons.Filled.DeleteOutline, null) },
+                        onClick = { onDelete(); menuOpen = false },
+                    )
+                    DlState.QUEUED, DlState.DOWNLOADING -> DropdownMenuItem(
+                        text = { Text("Cancel download") },
+                        leadingIcon = { Icon(Icons.Filled.Close, null) },
+                        onClick = { onCancel(); menuOpen = false },
+                    )
+                    else -> DropdownMenuItem(
+                        text = { Text("Download") },
+                        leadingIcon = { Icon(Icons.Filled.Download, null) },
+                        onClick = { onDownload(); menuOpen = false },
+                    )
                 }
-                .padding(start = 8.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (played) Icons.Filled.CheckCircle else Icons.Filled.PlayArrow,
-                contentDescription = null, tint = fg, modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(text, style = MaterialTheme.typography.labelMedium, color = fg)
+            }
         }
     }
 }
