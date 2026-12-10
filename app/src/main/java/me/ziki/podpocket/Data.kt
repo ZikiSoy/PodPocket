@@ -293,6 +293,65 @@ class Repo(private val ctx: Context) {
         }.distinctBy { it.podcast.feedUrl }
     }
 
+    /** Apple Podcasts id per feed, so the fallback doesn't have to search every time. */
+    private val appleIds = ctx.getSharedPreferences("feed_apple_ids", Context.MODE_PRIVATE)
+
+    private fun sameFeed(a: String, b: String): Boolean {
+        val n = { u: String -> u.trim().removePrefix("https://").removePrefix("http://").trimEnd('/').lowercase() }
+        return n(a) == n(b)
+    }
+
+    /**
+     * The show's episodes as Apple Podcasts lists them (newest 200), via Apple's public
+     * lookup API. Episode ids use the RSS guid Apple keeps, so they match the ones the
+     * real feed gave and listening history stays attached. Null if Apple doesn't have it.
+     */
+    private fun appleFeed(feedUrl: String, title: String): Feed? = runCatching {
+        val appleId = appleIds.getString(feedUrl, null) ?: run {
+            if (title.isBlank()) return null
+            val term = URLEncoder.encode(title, "UTF-8")
+            val found = parseItunesResults(JSONObject(String(Net.get(
+                "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=25&term=$term"), Charsets.UTF_8)))
+            val norm = { t: String -> t.filterNot { it.isWhitespace() }.lowercase() }
+            val match = found.firstOrNull { sameFeed(it.podcast.feedUrl, feedUrl) }
+                ?: found.firstOrNull { norm(it.podcast.title) == norm(title) }
+                ?: return null
+            match.appleId.also { appleIds.edit().putString(feedUrl, it).apply() }
+        }
+        val json = JSONObject(String(Net.get(
+            "https://itunes.apple.com/lookup?id=$appleId&entity=podcastEpisode&limit=200"), Charsets.UTF_8))
+        val arr = json.optJSONArray("results") ?: return null
+        var showTitle = title
+        var author = ""
+        var image: String? = null
+        val rfc822 = SimpleDateFormat("EEE, d MMM yyyy HH:mm:ss Z", Locale.US)
+        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val eps = mutableListOf<Episode>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("wrapperType") != "podcastEpisode") {
+                showTitle = o.optString("collectionName").ifBlank { showTitle }
+                author = o.optString("artistName")
+                image = o.optString("artworkUrl600").ifBlank { null }
+                continue
+            }
+            val audio = o.optString("episodeUrl")
+            if (audio.isBlank()) continue
+            val guid = o.optString("episodeGuid").ifBlank { audio }
+            val date = runCatching { rfc822.format(iso.parse(o.optString("releaseDate"))!!) }.getOrDefault("")
+            val secs = o.optLong("trackTimeMillis") / 1000
+            eps += Episode(
+                id = sha1("$feedUrl|$guid"), feedUrl = feedUrl, podcastTitle = showTitle,
+                title = o.optString("trackName").ifBlank { "Untitled episode" }, audioUrl = audio, pubDate = date,
+                duration = if (secs > 0) secs.toString() else "",
+                imageUrl = o.optString("artworkUrl600").ifBlank { null } ?: image, sizeBytes = 0L,
+            )
+        }
+        if (eps.isEmpty()) null else Feed(showTitle, author, image, eps.map { it.copy(podcastTitle = showTitle) })
+    }.getOrNull()
+
     /** Where a show's feed actually lives when its listed address stopped working. */
     private val feedMoves = ctx.getSharedPreferences("feed_moves", Context.MODE_PRIVATE)
 
@@ -359,10 +418,16 @@ class Repo(private val ctx: Context) {
     suspend fun fetchFeed(feedUrl: String, title: String = ""): Feed = withContext(Dispatchers.IO) {
         val feed = try {
             RssParser.parse(feedBytes(feedUrl, title), feedUrl)
-        } catch (e: FeedUnavailableException) {
-            throw e
-        } catch (e: org.xmlpull.v1.XmlPullParserException) {
-            throw FeedUnavailableException("This show's feed is damaged and couldn't be read.")
+        } catch (e: Exception) {
+            if (isNetworkError(e)) throw e
+            // The feed itself is blocked or broken (e.g. Xiaoyuzhou's feed.xyzfm.space now
+            // answers podcast apps with a 403 page). Fall back to Apple's copy of the show.
+            appleFeed(feedUrl, title) ?: throw when (e) {
+                is FeedUnavailableException -> e
+                is org.xmlpull.v1.XmlPullParserException ->
+                    FeedUnavailableException("This show's feed is damaged and couldn't be read.")
+                else -> FeedUnavailableException("This show's feed isn't available (${e.message}).")
+            }
         }
         val arr = JSONArray()
         feed.episodes.forEach { arr.put(it.toJson()) }
