@@ -19,6 +19,9 @@ import java.util.Locale
 
 const val USER_AGENT = "PodPocket/1.0 (Android)"
 
+/** Some hosts only serve the feed to well-known podcast apps. */
+const val APPLE_PODCASTS_UA = "Podcasts/1650.20 CFNetwork/1408.0.4 Darwin/22.5.0"
+
 data class Podcast(
     val feedUrl: String,
     val title: String,
@@ -78,14 +81,14 @@ object Net {
         return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun get(url: String): ByteArray {
+    fun get(url: String, userAgent: String = USER_AGENT): ByteArray {
         var current = url
         repeat(8) {
             val c = URL(current).openConnection() as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 15_000
             c.readTimeout = 30_000
-            c.setRequestProperty("User-Agent", USER_AGENT)
+            c.setRequestProperty("User-Agent", userAgent)
             try {
                 val code = c.responseCode
                 if (code in 300..399) {
@@ -290,14 +293,86 @@ class Repo(private val ctx: Context) {
         }.distinctBy { it.podcast.feedUrl }
     }
 
-    suspend fun fetchFeed(feedUrl: String): Feed = withContext(Dispatchers.IO) {
-        val feed = RssParser.parse(Net.get(feedUrl), feedUrl)
+    /** Where a show's feed actually lives when its listed address stopped working. */
+    private val feedMoves = ctx.getSharedPreferences("feed_moves", Context.MODE_PRIVATE)
+
+    private fun looksLikeHtml(b: ByteArray): Boolean {
+        val head = String(b, 0, minOf(b.size, 512), Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t').lowercase()
+        return head.startsWith("<!doctype html") || head.startsWith("<html") ||
+            (head.startsWith("<!") && "html" in head.take(40))
+    }
+
+    /** Fetches [url] and returns it only if it is a feed, not a web page. */
+    private fun tryFeed(url: String, ua: String = USER_AGENT): ByteArray? =
+        runCatching { Net.get(url, ua) }.getOrNull()?.takeIf { it.isNotEmpty() && !looksLikeHtml(it) }
+
+    /** A web page may point at its feed with <link rel="alternate" type="application/rss+xml" href="…">. */
+    private fun feedLinkIn(html: ByteArray, base: String): String? {
+        val text = String(html, Charsets.UTF_8)
+        val tag = Regex("""<link[^>]+type=["']application/(rss|atom)\+xml["'][^>]*>""", RegexOption.IGNORE_CASE)
+            .find(text)?.value ?: return null
+        val href = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1) ?: return null
+        return runCatching { URL(URL(base), href.replace("&amp;", "&")).toString() }.getOrNull()
+    }
+
+    /**
+     * The feed's bytes. If the listed address returns a web page instead (a moved or
+     * shut-down feed, or a bot check), try in turn: the address that worked last time,
+     * a feed link on that page, the same address asked for as Apple Podcasts, and the
+     * same show listed in Apple's directory under a newer feed address.
+     */
+    private fun feedBytes(feedUrl: String, title: String): ByteArray {
+        feedMoves.getString(feedUrl, null)?.let { moved -> tryFeed(moved)?.let { return it } }
+        val first = Net.get(feedUrl)
+        if (!looksLikeHtml(first)) {
+            feedMoves.edit().remove(feedUrl).apply()
+            return first
+        }
+        fun remember(url: String, bytes: ByteArray): ByteArray {
+            feedMoves.edit().putString(feedUrl, url).apply()
+            return bytes
+        }
+        feedLinkIn(first, feedUrl)?.let { link -> tryFeed(link)?.let { return remember(link, it) } }
+        tryFeed(feedUrl, APPLE_PODCASTS_UA)?.let { return it }
+        if (title.isNotBlank()) {
+            val norm = { t: String -> t.filterNot { it.isWhitespace() }.lowercase() }
+            val term = URLEncoder.encode(title, "UTF-8")
+            val listed = runCatching {
+                parseItunesResults(JSONObject(String(Net.get(
+                    "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=10&term=$term"), Charsets.UTF_8)))
+            }.getOrDefault(emptyList())
+            listed.map { it.podcast }
+                .filter { norm(it.title) == norm(title) && it.feedUrl != feedUrl }
+                .take(3)
+                .forEach { other -> tryFeed(other.feedUrl)?.let { return remember(other.feedUrl, it) } }
+        }
+        throw FeedUnavailableException(
+            "This show's feed isn't working: its address now opens a web page instead of the episode list. " +
+                "The show may have moved or stopped publishing a public feed."
+        )
+    }
+
+    /**
+     * Downloads and parses a show's feed. Episodes keep ids based on [feedUrl] even when the
+     * content has to come from somewhere else (see [feedBytes]), so history stays attached.
+     */
+    suspend fun fetchFeed(feedUrl: String, title: String = ""): Feed = withContext(Dispatchers.IO) {
+        val feed = try {
+            RssParser.parse(feedBytes(feedUrl, title), feedUrl)
+        } catch (e: FeedUnavailableException) {
+            throw e
+        } catch (e: org.xmlpull.v1.XmlPullParserException) {
+            throw FeedUnavailableException("This show's feed is damaged and couldn't be read.")
+        }
         val arr = JSONArray()
         feed.episodes.forEach { arr.put(it.toJson()) }
         cacheFile(feedUrl).writeText(arr.toString())
         feed
     }
 }
+
+/** The feed can't be used (moved, shut down, or not a podcast feed). Message is user-facing. */
+class FeedUnavailableException(message: String) : IOException(message)
 
 fun formatMs(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)

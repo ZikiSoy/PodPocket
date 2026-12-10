@@ -163,7 +163,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             loading = true
             error = null
             try {
-                val feed = repo.fetchFeed(p.feedUrl)
+                val feed = repo.fetchFeed(p.feedUrl, p.title)
                 val updated = Podcast(
                     p.feedUrl,
                     feed.title.ifBlank { p.title },
@@ -182,7 +182,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     repo.saveSubs(subs.toList())
                 }
             } catch (e: Exception) {
-                if (!isNetworkError(e)) error = "Couldn't load feed: ${e.message}"
+                error = when {
+                    e is FeedUnavailableException -> e.message
+                    isNetworkError(e) -> null
+                    else -> "Couldn't load this show: ${e.message}"
+                }
             } finally {
                 loading = false
             }
