@@ -34,6 +34,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -368,43 +371,96 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
     val shown = vm.filteredEpisodes()
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Artwork(p.imageUrl, 96.dp, corner = 12.dp)
-                Spacer(Modifier.width(16.dp))
+            // Header: artwork, author + counts, and the two actions as icons.
+            Row(
+                Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Artwork(p.imageUrl, 72.dp, corner = 10.dp)
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     if (p.author.isNotBlank()) {
-                        Text(p.author, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                        Text(
+                            p.author, style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(
-                        "${vm.episodes.size} episodes · $playedCount played · ${vm.downloadedCount()} downloaded",
+                        "${vm.episodes.size} episodes · $playedCount played",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.isSubscribed(p)) {
-                    OutlinedButton(onClick = { vm.toggleSubscription(p) }) { Text("Unsubscribe") }
-                } else {
-                    Button(onClick = { vm.toggleSubscription(p) }) { Text("Subscribe") }
+                val subscribed = vm.isSubscribed(p)
+                IconButton(onClick = { vm.toggleSubscription(p) }) {
+                    Icon(
+                        if (subscribed) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        contentDescription = if (subscribed) "Unsubscribe" else "Subscribe",
+                        tint = if (subscribed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 if (vm.hasActiveDownloads()) {
-                    OutlinedButton(onClick = { vm.cancelAll() }) {
-                        Icon(Icons.Filled.Close, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Cancel downloads")
+                    IconButton(onClick = { vm.cancelAll() }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Cancel downloads")
                     }
                 } else {
-                    OutlinedButton(onClick = { showDownloadAll = true }, enabled = vm.notDownloaded().isNotEmpty()) {
-                        Icon(Icons.Filled.Download, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Download all")
+                    IconButton(onClick = { showDownloadAll = true }, enabled = vm.notDownloaded().isNotEmpty()) {
+                        Icon(Icons.Filled.Download, contentDescription = "Download all")
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            FilterRow(DlFilter.entries, vm.dlFilter, { it.label }) { vm.updateDlFilter(it) }
-            FilterRow(PlayFilter.entries, vm.playFilter, { it.label }) { vm.updatePlayFilter(it) }
+
+            // "Continue" — only when something from another show (or nothing) is loaded in the player.
+            val currentId = controller?.currentMediaItem?.mediaId
+            val playingThisShow = currentId != null && vm.episodes.any { it.id == currentId }
+            val resume = if (playingThisShow) null else vm.episodes
+                .filter { vm.playStates[it.id]?.let { st -> !st.played && st.positionMs > 0 } == true }
+                .maxByOrNull { vm.playStates[it.id]?.updatedAt ?: 0L }
+            if (resume != null) {
+                val st = vm.playStates[resume.id] ?: EpState()
+                Surface(
+                    onClick = { vm.play(controller, resume) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Artwork(resume.imageUrl, 40.dp, corner = 6.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Continue" + if (st.durationMs > 0) " · ${formatMs(st.durationMs - st.positionMs)} left" else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                resume.title, style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.PlayArrow, contentDescription = "Continue",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+
+            // Filters: one row, each a compact drop-down.
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DropdownChip(
+                    options = PlayFilter.entries, selected = vm.playFilter, isDefault = vm.playFilter == PlayFilter.ALL,
+                    label = { if (it == PlayFilter.ALL) "All episodes" else it.label },
+                ) { vm.updatePlayFilter(it) }
+                DropdownChip(
+                    options = DlFilter.entries, selected = vm.dlFilter, isDefault = vm.dlFilter == DlFilter.ALL,
+                    label = { if (it == DlFilter.ALL) "Any download" else it.label },
+                ) { vm.updateDlFilter(it) }
+            }
             HorizontalDivider()
             if (shown.isEmpty() && vm.episodes.isNotEmpty()) {
                 Text(
@@ -471,6 +527,35 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 TextButton(onClick = { showDownloadAll = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+/** A filter chip that shows the current choice and opens a menu of the others. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun <T> DropdownChip(
+    options: List<T>,
+    selected: T,
+    isDefault: Boolean,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = !isDefault,
+            onClick = { open = true },
+            label = { Text(label(selected)) },
+            trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null, Modifier.size(18.dp)) },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (o in options) {
+                DropdownMenuItem(
+                    text = { Text(label(o)) },
+                    onClick = { onSelect(o); open = false },
+                )
+            }
+        }
     }
 }
 
