@@ -402,15 +402,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (last > c.currentMediaItemIndex && c.getMediaItemAt(last).isAuto) c.removeMediaItem(last)
     }
 
-    /** Plays a random unplayed episode of the open show. */
-    fun playRandom(c: MediaController?) {
-        val current = c?.currentMediaItem?.mediaId
-        val pick = episodes.filter { it.id != current && playStates[it.id]?.played != true }.randomOrNull()
-            ?: episodes.filter { it.id != current }.randomOrNull()
-            ?: return
-        play(c, pick)
-    }
-
     /** After the app was closed: load the saved queue (paused) so you can carry on. */
     fun restoreLast(c: MediaController) {
         if (c.mediaItemCount > 0) return

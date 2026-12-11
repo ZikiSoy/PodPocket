@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -250,7 +252,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller, vm.playStates) },
+        bottomBar = { MiniPlayer(controller, vm.playStates, onOpenQueue = { vm.navigate(Screen.Queue) }) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -424,8 +426,17 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                     )
                 }
                 val subscribed = vm.isSubscribed(p)
-                IconButton(onClick = { vm.playRandom(controller) }, enabled = vm.episodes.isNotEmpty()) {
-                    Icon(Icons.Filled.Shuffle, contentDescription = "Play a random episode")
+                // Shuffle: after the queue, continue with random unplayed episodes (doesn't
+                // touch what's playing now).
+                val shuffle = vm.autoNext == AutoNext.RANDOM
+                IconButton(onClick = {
+                    vm.updateAutoNext(controller, if (shuffle) AutoNext.IN_ORDER else AutoNext.RANDOM)
+                }) {
+                    Icon(
+                        Icons.Filled.Shuffle,
+                        contentDescription = if (shuffle) "Shuffle on" else "Shuffle off",
+                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 IconButton(onClick = { vm.toggleSubscription(p) }) {
                     Icon(
@@ -772,7 +783,7 @@ fun DownloadSlot(status: DlStatus, onDownload: () -> Unit, onCancel: () -> Unit)
 private val SPEEDS = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 0.8f)
 
 @Composable
-fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
+fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpenQueue: () -> Unit) {
     if (controller == null) return
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(controller) {
@@ -800,7 +811,11 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
 
     Surface(tonalElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Tap the episode (or the queue button) to see what's up next.
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenQueue),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Artwork(md.artworkUri?.toString(), 44.dp, corner = 6.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -812,6 +827,12 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
                         md.artist?.toString() ?: "", style = MaterialTheme.typography.bodySmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                val upNext = (controller.mediaItemCount - controller.currentMediaItemIndex - 1).coerceAtLeast(0)
+                BadgedBox(badge = { if (upNext > 0) Badge { Text("$upNext") } }) {
+                    IconButton(onClick = onOpenQueue) {
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next ($upNext)")
+                    }
                 }
             }
             Slider(
