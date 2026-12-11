@@ -1,6 +1,8 @@
 package me.ziki.podpocket
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,7 +71,7 @@ fun QueueScreen(vm: AppViewModel, controller: MediaController?) {
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (mode in AutoNext.entries) {
@@ -82,7 +84,8 @@ fun QueueScreen(vm: AppViewModel, controller: MediaController?) {
             }
             Text(
                 when (vm.autoNext) {
-                    AutoNext.IN_ORDER -> "Adds the show's next unplayed episode."
+                    AutoNext.IN_ORDER -> "Adds the next newer unplayed episode of the same show."
+                    AutoNext.NEWEST_FIRST -> "Adds the next older unplayed episode of the same show."
                     AutoNext.RANDOM -> "Adds a random unplayed episode from the same show."
                     AutoNext.OFF -> "Playback stops after the last episode."
                 },

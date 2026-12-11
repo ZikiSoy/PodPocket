@@ -39,7 +39,12 @@ val MediaItem.feedUrl: String? get() = mediaMetadata.extras?.getString(EXTRA_FEE
 val MediaItem.isAuto: Boolean get() = mediaMetadata.extras?.getBoolean(EXTRA_AUTO) == true
 
 /** What to queue automatically when nothing is left in the queue. */
-enum class AutoNext(val label: String) { IN_ORDER("Next in order"), RANDOM("Random"), OFF("Stop") }
+enum class AutoNext(val label: String) {
+    IN_ORDER("Old → new"), // next newer episode after the current one
+    NEWEST_FIRST("New → old"), // next older episode before the current one
+    RANDOM("Random"),
+    OFF("Stop"),
+}
 
 /**
  * Queue rules shared by the app and the playback service.
@@ -58,12 +63,11 @@ object Queue {
         val eps = chronological(Repo(ctx).cachedEpisodes(feed))
         val states = store.all()
         fun ok(e: Episode) = e.id != current.mediaId && e.id !in queued && states[e.id]?.played != true
+        val i = eps.indexOfFirst { it.id == current.mediaId }
         return when (mode) {
             AutoNext.RANDOM -> eps.filter(::ok).randomOrNull()
-            else -> {
-                val i = eps.indexOfFirst { it.id == current.mediaId }
-                eps.drop(i + 1).firstOrNull(::ok)
-            }
+            AutoNext.NEWEST_FIRST -> (if (i < 0) eps else eps.take(i)).lastOrNull(::ok)
+            else -> eps.drop(i + 1).firstOrNull(::ok)
         }
     }
 
