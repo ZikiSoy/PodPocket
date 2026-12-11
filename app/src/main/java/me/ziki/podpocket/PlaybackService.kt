@@ -37,6 +37,7 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var store: PlayStateStore
     private val handler = Handler(Looper.getMainLooper())
+    private val autoFill = Runnable { session?.player?.let { fillAutoNext(it) } }
     private val saver = object : Runnable {
         override fun run() {
             saveCurrent()
@@ -180,10 +181,11 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-            handler.post {
-                fillAutoNext(player)
-                saveQueue(player)
-            }
+            handler.post { saveQueue(player) }
+            // Wait a moment before auto-queuing: the app often removes the auto item and
+            // adds the user's own in two steps, and the new one should land first.
+            handler.removeCallbacks(autoFill)
+            handler.postDelayed(autoFill, 1_500)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -247,6 +249,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(saver)
+        handler.removeCallbacks(autoFill)
         saveCurrent()
         session?.run {
             player.release()
