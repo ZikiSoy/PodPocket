@@ -34,6 +34,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.ui.geometry.Size
@@ -171,6 +182,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
     BackHandler(enabled = screen != Screen.Library) { vm.goBack() }
     var menuOpen by remember { mutableStateOf(false) }
     var showImportHelp by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importHistory(uri)
@@ -240,7 +252,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller, vm.playStates) },
+        bottomBar = { MiniPlayer(controller, vm.playStates, onOpenQueue = { showQueue = true }) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -254,6 +266,16 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 Screen.Settings -> SettingsScreen(vm, onImport = { showImportHelp = true })
                 is Screen.Detail -> DetailScreen(vm, screen.podcast, controller)
             }
+        }
+    }
+
+    // "Up next" slides up from the player (swipe up on it, or tap it).
+    if (showQueue && controller != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showQueue = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            QueueSheet(vm, controller)
         }
     }
 
@@ -501,6 +523,8 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 onCancel = { vm.cancel(ep) },
                 onDelete = { vm.deleteDownload(ep) },
                 onSetPlayed = { vm.setPlayed(ep, it) },
+                onPlayNext = { vm.playNext(controller, ep) },
+                onAddToQueue = { vm.addToQueue(controller, ep) },
             )
         }
     }
@@ -631,6 +655,8 @@ fun EpisodeRow(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onSetPlayed: (Boolean) -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val inProgress = !play.played && play.positionMs > 0 && play.durationMs > 0
@@ -680,6 +706,17 @@ fun EpisodeRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = muted)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Play next") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+                    onClick = { onPlayNext(); menuOpen = false },
+                )
+                DropdownMenuItem(
+                    text = { Text("Add to queue") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                    onClick = { onAddToQueue(); menuOpen = false },
+                )
+                HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
                     leadingIcon = { Icon(if (play.played) Icons.Filled.RemoveDone else Icons.Filled.DoneAll, null) },
@@ -743,7 +780,7 @@ fun DownloadSlot(status: DlStatus, onDownload: () -> Unit, onCancel: () -> Unit)
 private val SPEEDS = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 0.8f)
 
 @Composable
-fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
+fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpenQueue: () -> Unit) {
     if (controller == null) return
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(controller) {
@@ -769,9 +806,34 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val speed = controller.playbackParameters.speed
 
-    Surface(tonalElevation = 3.dp) {
+    val density = LocalDensity.current
+    Surface(
+        tonalElevation = 3.dp,
+        // Swipe up on the player to bring up "Up next".
+        modifier = Modifier.pointerInput(Unit) {
+            var dragged = 0f
+            detectVerticalDragGestures(
+                onDragStart = { dragged = 0f },
+                onDragEnd = { if (dragged < -with(density) { 40.dp.toPx() }) onOpenQueue() },
+                onVerticalDrag = { change, dy -> dragged += dy; change.consume() },
+            )
+        },
+    ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // A small handle hints that the player can be pulled up.
+            Box(
+                Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(width = 32.dp, height = 4.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenQueue),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Artwork(md.artworkUri?.toString(), 44.dp, corner = 6.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -783,6 +845,13 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
                         md.artist?.toString() ?: "", style = MaterialTheme.typography.bodySmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                // Up next, with how many episodes you've queued yourself.
+                val queued = (PlayQueue.endOfUserQueue(controller) - controller.currentMediaItemIndex - 1).coerceAtLeast(0)
+                BadgedBox(badge = { if (queued > 0) Badge { Text("$queued") } }) {
+                    IconButton(onClick = onOpenQueue) {
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next")
+                    }
                 }
             }
             Slider(
