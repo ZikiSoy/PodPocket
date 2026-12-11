@@ -183,6 +183,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
     var menuOpen by remember { mutableStateOf(false) }
     var showImportHelp by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var showNowPlaying by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importHistory(uri)
@@ -252,7 +253,13 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller, vm.playStates, onOpenQueue = { showQueue = true }) },
+        bottomBar = {
+            MiniPlayer(
+                controller, vm.playStates,
+                onExpand = { showNowPlaying = true },
+                onOpenQueue = { showQueue = true },
+            )
+        },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -269,7 +276,17 @@ fun App(vm: AppViewModel, controller: MediaController?) {
         }
     }
 
-    // "Up next" slides up from the player (swipe up on it, or tap it).
+    // Full-screen player: tap or swipe up the mini player.
+    if (showNowPlaying && controller != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showNowPlaying = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            NowPlaying(controller, vm.playStates, onOpenQueue = { showQueue = true })
+        }
+    }
+
+    // "Up next": from the mini player's queue button or the full player.
     if (showQueue && controller != null) {
         ModalBottomSheet(
             onDismissRequest = { showQueue = false },
@@ -773,133 +790,6 @@ fun DownloadSlot(status: DlStatus, onDownload: () -> Unit, onCancel: () -> Unit)
         DlState.FAILED -> IconButton(onClick = onDownload, modifier = m) {
             Icon(Icons.Outlined.ErrorOutline, contentDescription = "Download failed — tap to retry",
                 tint = MaterialTheme.colorScheme.error)
-        }
-    }
-}
-
-private val SPEEDS = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 0.8f)
-
-@Composable
-fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpenQueue: () -> Unit) {
-    if (controller == null) return
-    var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(controller) {
-        while (true) {
-            delay(500)
-            tick++
-        }
-    }
-    @Suppress("UNUSED_VARIABLE") val t = tick // re-read player state every tick
-    if (controller.currentMediaItem == null) return
-
-    val md = controller.mediaMetadata
-    // Until the audio has loaded the player doesn't know the length yet (and may report 0),
-    // so show the saved progress meanwhile instead of jumping from 0.
-    val st = controller.currentMediaItem?.mediaId?.let { saved[it] }
-    val live = controller.duration.takeIf { it > 0 && it != C.TIME_UNSET }
-    val dur = live ?: st?.durationMs?.takeIf { it > 0 } ?: 0L
-    val pos = if (live == null && controller.currentPosition <= 0 && st != null && !st.played) {
-        st.positionMs
-    } else {
-        controller.currentPosition
-    }
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val speed = controller.playbackParameters.speed
-
-    val density = LocalDensity.current
-    Surface(
-        tonalElevation = 3.dp,
-        // Swipe up on the player to bring up "Up next".
-        modifier = Modifier.pointerInput(Unit) {
-            var dragged = 0f
-            detectVerticalDragGestures(
-                onDragStart = { dragged = 0f },
-                onDragEnd = { if (dragged < -with(density) { 40.dp.toPx() }) onOpenQueue() },
-                onVerticalDrag = { change, dy -> dragged += dy; change.consume() },
-            )
-        },
-    ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            // A small handle hints that the player can be pulled up.
-            Box(
-                Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier.size(width = 32.dp, height = 4.dp)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)),
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onOpenQueue),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Artwork(md.artworkUri?.toString(), 44.dp, corner = 6.dp)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        md.title?.toString() ?: "", style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        md.artist?.toString() ?: "", style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                // Up next, with how many episodes you've queued yourself.
-                val queued = (PlayQueue.endOfUserQueue(controller) - controller.currentMediaItemIndex - 1).coerceAtLeast(0)
-                BadgedBox(badge = { if (queued > 0) Badge { Text("$queued") } }) {
-                    IconButton(onClick = onOpenQueue) {
-                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next")
-                    }
-                }
-            }
-            Slider(
-                value = dragging ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
-                onValueChange = { dragging = it },
-                onValueChangeFinished = {
-                    dragging?.let { controller.seekTo((it * dur).toLong()) }
-                    dragging = null
-                },
-                enabled = dur > 0,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                val shownPos = dragging?.let { (it * dur).toLong() } ?: pos
-                Text(formatMs(shownPos), style = MaterialTheme.typography.bodySmall)
-                Text("-" + formatMs((dur - shownPos).coerceAtLeast(0)), style = MaterialTheme.typography.bodySmall)
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = {
-                    val i = SPEEDS.indexOfFirst { kotlin.math.abs(it - speed) < 0.01f }
-                    controller.setPlaybackSpeed(SPEEDS[(i + 1) % SPEEDS.size])
-                }) {
-                    Text(if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x")
-                }
-                IconButton(
-                    onClick = { controller.seekToPreviousMediaItem() },
-                    enabled = controller.hasPreviousMediaItem(),
-                ) { Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous episode") }
-                IconButton(onClick = { controller.seekBack() }) {
-                    Icon(Icons.Filled.Replay10, contentDescription = "Back 10 seconds")
-                }
-                IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
-                    Icon(
-                        if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (controller.isPlaying) "Pause" else "Play",
-                    )
-                }
-                IconButton(onClick = { controller.seekForward() }) {
-                    Icon(Icons.Filled.Forward30, contentDescription = "Forward 30 seconds")
-                }
-                IconButton(
-                    onClick = { controller.seekToNextMediaItem() },
-                    enabled = controller.hasNextMediaItem(),
-                ) { Icon(Icons.Filled.SkipNext, contentDescription = "Next episode") }
-            }
         }
     }
 }

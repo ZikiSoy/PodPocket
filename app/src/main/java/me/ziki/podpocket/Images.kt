@@ -61,14 +61,18 @@ object PodImages {
 
 /** Square artwork with a podcast icon behind it, shown until (or if) the image loads. */
 @Composable
-fun Artwork(url: String?, size: Dp, corner: Dp = 8.dp) {
+fun Artwork(url: String?, size: Dp, corner: Dp = 8.dp) = Artwork(url, Modifier.size(size), corner)
+
+/** Artwork sized by [modifier] (e.g. full width, square). */
+@Composable
+fun Artwork(url: String?, modifier: Modifier, corner: Dp = 8.dp) {
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.surfaceVariant),
+        modifier.clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             Icons.Filled.Podcasts, contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(size / 2),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxSize(0.4f),
         )
         if (url != null) {
             AsyncImage(
