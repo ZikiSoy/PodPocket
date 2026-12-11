@@ -34,6 +34,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.South
+import androidx.compose.material.icons.filled.North
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Badge
 import androidx.compose.material.icons.filled.Shuffle
@@ -426,17 +429,32 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                     )
                 }
                 val subscribed = vm.isSubscribed(p)
-                // Shuffle: after the queue, continue with random unplayed episodes (doesn't
-                // touch what's playing now).
-                val shuffle = vm.autoNext == AutoNext.RANDOM
-                IconButton(onClick = {
-                    vm.updateAutoNext(controller, if (shuffle) AutoNext.IN_ORDER else AutoNext.RANDOM)
-                }) {
-                    Icon(
-                        Icons.Filled.Shuffle,
-                        contentDescription = if (shuffle) "Shuffle on" else "Shuffle off",
-                        tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // What plays after the queue: old → new, new → old, random or stop.
+                // Doesn't touch what's playing now.
+                Box {
+                    var orderMenu by remember { mutableStateOf(false) }
+                    IconButton(onClick = { orderMenu = true }) {
+                        Icon(
+                            autoNextIcon(vm.autoNext),
+                            contentDescription = "After the queue: ${vm.autoNext.label}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(expanded = orderMenu, onDismissRequest = { orderMenu = false }) {
+                        Text(
+                            "After the queue, play", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        for (mode in AutoNext.entries) {
+                            DropdownMenuItem(
+                                text = { Text(mode.label) },
+                                leadingIcon = { Icon(autoNextIcon(mode), null) },
+                                trailingIcon = { if (mode == vm.autoNext) Icon(Icons.Filled.Check, "Selected") },
+                                onClick = { vm.updateAutoNext(controller, mode); orderMenu = false },
+                            )
+                        }
+                    }
                 }
                 IconButton(onClick = { vm.toggleSubscription(p) }) {
                     Icon(
@@ -575,6 +593,13 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
             },
         )
     }
+}
+
+fun autoNextIcon(mode: AutoNext): androidx.compose.ui.graphics.vector.ImageVector = when (mode) {
+    AutoNext.IN_ORDER -> Icons.Filled.North
+    AutoNext.NEWEST_FIRST -> Icons.Filled.South
+    AutoNext.RANDOM -> Icons.Filled.Shuffle
+    AutoNext.OFF -> Icons.Filled.StopCircle
 }
 
 /**
