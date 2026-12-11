@@ -34,20 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material.icons.filled.StopCircle
-import androidx.compose.material.icons.filled.South
-import androidx.compose.material.icons.filled.North
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Badge
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.ui.geometry.Size
@@ -185,7 +171,6 @@ fun App(vm: AppViewModel, controller: MediaController?) {
     BackHandler(enabled = screen != Screen.Library) { vm.goBack() }
     var menuOpen by remember { mutableStateOf(false) }
     var showImportHelp by remember { mutableStateOf(false) }
-    var showQueue by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importHistory(uri)
@@ -201,7 +186,6 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                             Screen.Search -> "Find podcasts"
                             Screen.Discover -> "Discover"
                             Screen.Settings -> "Settings"
-                            Screen.Queue -> "Up next"
                             is Screen.Detail -> screen.podcast.title
                         },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -221,11 +205,6 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                         }
                         IconButton(onClick = { vm.navigate(Screen.Search) }) {
                             Icon(Icons.Filled.Search, contentDescription = "Search")
-                        }
-                    }
-                    if (screen != Screen.Queue) {
-                        IconButton(onClick = { vm.navigate(Screen.Queue) }) {
-                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next")
                         }
                     }
                     if (screen is Screen.Detail) {
@@ -261,7 +240,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller, vm.playStates, onOpenQueue = { showQueue = true }) },
+        bottomBar = { MiniPlayer(controller, vm.playStates) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -273,23 +252,8 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 Screen.Search -> SearchScreen(vm)
                 Screen.Discover -> DiscoverScreen(vm)
                 Screen.Settings -> SettingsScreen(vm, onImport = { showImportHelp = true })
-                Screen.Queue -> QueueScreen(vm, controller)
                 is Screen.Detail -> DetailScreen(vm, screen.podcast, controller)
             }
-        }
-    }
-
-    // The queue slides up over everything from the player (swipe up or tap).
-    if (showQueue) {
-        ModalBottomSheet(
-            onDismissRequest = { showQueue = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Text(
-                "Up next", style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
-            )
-            QueueScreen(vm, controller)
         }
     }
 
@@ -449,33 +413,6 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                     )
                 }
                 val subscribed = vm.isSubscribed(p)
-                // What plays after the queue: old → new, new → old, random or stop.
-                // Doesn't touch what's playing now.
-                Box {
-                    var orderMenu by remember { mutableStateOf(false) }
-                    IconButton(onClick = { orderMenu = true }) {
-                        Icon(
-                            autoNextIcon(vm.autoNext),
-                            contentDescription = "After the queue: ${vm.autoNext.label}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(expanded = orderMenu, onDismissRequest = { orderMenu = false }) {
-                        Text(
-                            "After the queue, play", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                        for (mode in AutoNext.entries) {
-                            DropdownMenuItem(
-                                text = { Text(mode.label) },
-                                leadingIcon = { Icon(autoNextIcon(mode), null) },
-                                trailingIcon = { if (mode == vm.autoNext) Icon(Icons.Filled.Check, "Selected") },
-                                onClick = { vm.updateAutoNext(controller, mode); orderMenu = false },
-                            )
-                        }
-                    }
-                }
                 IconButton(onClick = { vm.toggleSubscription(p) }) {
                     Icon(
                         if (subscribed) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
@@ -564,8 +501,6 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 onCancel = { vm.cancel(ep) },
                 onDelete = { vm.deleteDownload(ep) },
                 onSetPlayed = { vm.setPlayed(ep, it) },
-                onPlayNext = { vm.playNext(controller, ep) },
-                onAddToQueue = { vm.addToQueue(controller, ep) },
             )
         }
     }
@@ -613,13 +548,6 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
             },
         )
     }
-}
-
-fun autoNextIcon(mode: AutoNext): androidx.compose.ui.graphics.vector.ImageVector = when (mode) {
-    AutoNext.IN_ORDER -> Icons.Filled.North
-    AutoNext.NEWEST_FIRST -> Icons.Filled.South
-    AutoNext.RANDOM -> Icons.Filled.Shuffle
-    AutoNext.OFF -> Icons.Filled.StopCircle
 }
 
 /**
@@ -703,8 +631,6 @@ fun EpisodeRow(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onSetPlayed: (Boolean) -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val inProgress = !play.played && play.positionMs > 0 && play.durationMs > 0
@@ -754,17 +680,6 @@ fun EpisodeRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = muted)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("Play next") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
-                    onClick = { onPlayNext(); menuOpen = false },
-                )
-                DropdownMenuItem(
-                    text = { Text("Add to end of queue") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                    onClick = { onAddToQueue(); menuOpen = false },
-                )
-                HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
                     leadingIcon = { Icon(if (play.played) Icons.Filled.RemoveDone else Icons.Filled.DoneAll, null) },
@@ -828,7 +743,7 @@ fun DownloadSlot(status: DlStatus, onDownload: () -> Unit, onCancel: () -> Unit)
 private val SPEEDS = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 0.8f)
 
 @Composable
-fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpenQueue: () -> Unit) {
+fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>) {
     if (controller == null) return
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(controller) {
@@ -854,25 +769,9 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpen
     var dragging by remember { mutableStateOf<Float?>(null) }
     val speed = controller.playbackParameters.speed
 
-    val density = LocalDensity.current
-    Surface(
-        tonalElevation = 3.dp,
-        // Swipe up on the player to bring up the queue.
-        modifier = Modifier.pointerInput(Unit) {
-            var dragged = 0f
-            detectVerticalDragGestures(
-                onDragStart = { dragged = 0f },
-                onDragEnd = { if (dragged < -with(density) { 40.dp.toPx() }) onOpenQueue() },
-                onVerticalDrag = { change, dy -> dragged += dy; change.consume() },
-            )
-        },
-    ) {
+    Surface(tonalElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            // Tap the episode (or the queue button) to see what's up next.
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onOpenQueue),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Artwork(md.artworkUri?.toString(), 44.dp, corner = 6.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -884,12 +783,6 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpen
                         md.artist?.toString() ?: "", style = MaterialTheme.typography.bodySmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                val upNext = (controller.mediaItemCount - controller.currentMediaItemIndex - 1).coerceAtLeast(0)
-                BadgedBox(badge = { if (upNext > 0) Badge { Text("$upNext") } }) {
-                    IconButton(onClick = onOpenQueue) {
-                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next ($upNext)")
-                    }
                 }
             }
             Slider(

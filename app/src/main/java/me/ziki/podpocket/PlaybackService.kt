@@ -37,7 +37,6 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var store: PlayStateStore
     private val handler = Handler(Looper.getMainLooper())
-    private val autoFill = Runnable { session?.player?.let { fillAutoNext(it) } }
     private val saver = object : Runnable {
         override fun run() {
             saveCurrent()
@@ -166,10 +165,6 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val id = mediaItem?.mediaId ?: return
             store.lastEpisodeId = id
-            mediaItem.feedUrl?.let { store.lastFeedUrl = it }
-            // The queue holds only what's current and up next: drop what came before
-            // (finished or skipped).
-            handler.post { trimPlayed(player) }
             // The app sets the start position itself when it starts a new queue.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
             val st = store.get(id)
@@ -180,14 +175,6 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-            handler.post { saveQueue(player) }
-            // Wait a moment before auto-queuing: the app often removes the auto item and
-            // adds the user's own in two steps, and the new one should land first.
-            handler.removeCallbacks(autoFill)
-            handler.postDelayed(autoFill, 1_500)
-        }
-
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
                 player.currentMediaItem?.mediaId?.let { store.setPlayed(it, true) }
@@ -195,40 +182,18 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Removes queue items before the current one. */
-    private fun trimPlayed(player: Player) {
-        val cur = player.currentMediaItemIndex
-        if (cur > 0) player.removeMediaItems(0, cur)
-    }
-
-    /**
-     * When nothing is queued after the current episode, add one automatically: the show's
-     * next unplayed episode, or a random unplayed one (see [AutoNext]).
-     */
-    private fun fillAutoNext(player: Player) {
-        val current = player.currentMediaItem ?: return
-        if (player.currentMediaItemIndex < player.mediaItemCount - 1) return
-        val next = Queue.autoNext(this, store, current, Queue.ids(player).toSet()) ?: return
-        player.addMediaItem(episodeMediaItem(next, Downloads(this), auto = true))
-    }
-
-    private fun saveQueue(player: Player) {
-        if (player.mediaItemCount == 0) return
-        store.savedQueue = (0 until player.mediaItemCount).mapNotNull { i ->
-            val item = player.getMediaItemAt(i)
-            item.feedUrl?.let { it to item.mediaId }
-        }
-    }
-
-    /** The saved queue, positioned at its first episode where it was left off. */
+    /** The last played show's queue, positioned at the last episode and where it was left off. */
     private fun lastQueue(): MediaSession.MediaItemsWithStartPosition? {
-        val eps = Queue.restore(this, store)
-        if (eps.isEmpty()) return null
+        val feed = store.lastFeedUrl ?: return null
+        val id = store.lastEpisodeId ?: return null
+        val queue = chronological(Repo(this).cachedEpisodes(feed))
+        val index = queue.indexOfFirst { it.id == id }
+        if (index < 0) return null
         val downloads = Downloads(this)
         return MediaSession.MediaItemsWithStartPosition(
-            eps.map { episodeMediaItem(it, downloads) },
-            0,
-            store.startPosition(eps[0].id),
+            queue.map { episodeMediaItem(it, downloads) },
+            index,
+            store.startPosition(id),
         )
     }
 
@@ -249,7 +214,6 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(saver)
-        handler.removeCallbacks(autoFill)
         saveCurrent()
         session?.run {
             player.release()

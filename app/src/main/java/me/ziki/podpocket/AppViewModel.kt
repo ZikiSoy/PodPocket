@@ -43,7 +43,6 @@ sealed interface Screen {
     data object Search : Screen
     data object Discover : Screen
     data object Settings : Screen
-    data object Queue : Screen
     data class Detail(val podcast: Podcast) : Screen
 }
 
@@ -286,36 +285,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun mediaItemFor(ep: Episode): MediaItem = episodeMediaItem(ep, downloads)
 
-    // The player's playlist is the queue: current episode first, then up next.
-
-    /** Removes [id] from the queue, except the current item. */
-    private fun dropFromQueue(c: MediaController, id: String) {
-        for (i in c.mediaItemCount - 1 downTo 0) {
-            if (i != c.currentMediaItemIndex && c.getMediaItemAt(i).mediaId == id) c.removeMediaItem(i)
-        }
-    }
-
-    /** Starts a fresh queue with just [ep], at its saved position. */
-    private fun startWith(c: MediaController, ep: Episode, playNow: Boolean) {
-        val st = store.get(ep.id)
-        val start = if (st.played) {
-            if (playNow) store.setPlayed(ep.id, false) // listening again from the start
-            0L
-        } else {
-            st.positionMs
-        }
-        c.setMediaItems(listOf(mediaItemFor(ep)), 0, start)
-        c.prepare()
-        if (playNow) c.play()
-        store.lastFeedUrl = ep.feedUrl
-        store.lastEpisodeId = ep.id
-        refreshPlayStates()
-    }
-
-    /**
-     * Plays an episode now (or toggles pause if it's the current one). It replaces the
-     * current episode; whatever is queued after it stays queued.
-     */
+    /** Plays an episode with the whole show queued (oldest first), so previous/next work. */
     fun play(c: MediaController?, ep: Episode) {
         c ?: return
         if (c.currentMediaItem?.mediaId == ep.id) {
@@ -328,86 +298,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        if (c.mediaItemCount == 0) {
-            startWith(c, ep, playNow = true)
-            return
-        }
         c.currentMediaItem?.mediaId?.let { store.savePosition(it, c.currentPosition, c.duration) }
-        dropFromQueue(c, ep.id)
-        val next = c.currentMediaItemIndex + 1
-        c.addMediaItem(next, mediaItemFor(ep))
-        // Moving to it makes the service drop the old current item and resume at the saved spot.
-        c.seekToDefaultPosition(next)
-        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+
+        val source = if (episodes.any { it.id == ep.id }) episodes else repo.cachedEpisodes(ep.feedUrl)
+        val queue = chronological(source.ifEmpty { listOf(ep) })
+        val index = queue.indexOfFirst { it.id == ep.id }.coerceAtLeast(0)
+        val st = store.get(ep.id)
+        val start = if (st.played) {
+            store.setPlayed(ep.id, false) // listening again from the start
+            0L
+        } else {
+            st.positionMs
+        }
+        store.lastFeedUrl = ep.feedUrl
+        store.lastEpisodeId = ep.id
+        c.setMediaItems(queue.map { mediaItemFor(it) }, index, start)
+        c.prepare()
         c.play()
         refreshPlayStates()
     }
 
-    /** Queues [ep] right after the current episode. */
-    fun playNext(c: MediaController?, ep: Episode) {
-        c ?: return
-        if (c.mediaItemCount == 0) return startWith(c, ep, playNow = false)
-        if (c.currentMediaItem?.mediaId == ep.id) return
-        dropFromQueue(c, ep.id)
-        c.addMediaItem(c.currentMediaItemIndex + 1, mediaItemFor(ep))
-    }
-
-    /** Queues [ep] at the end (before nothing: automatically added items make way for it). */
-    fun addToQueue(c: MediaController?, ep: Episode) {
-        c ?: return
-        if (c.mediaItemCount == 0) return startWith(c, ep, playNow = false)
-        if (c.currentMediaItem?.mediaId == ep.id) return
-        dropFromQueue(c, ep.id)
-        // Auto-added episodes at the end go away; the service adds a fresh one after yours.
-        while (c.mediaItemCount - 1 > c.currentMediaItemIndex && c.getMediaItemAt(c.mediaItemCount - 1).isAuto) {
-            c.removeMediaItem(c.mediaItemCount - 1)
-        }
-        c.addMediaItem(mediaItemFor(ep))
-    }
-
-    /** Plays the queue item at [index] now; the current one is dropped. */
-    fun playFromQueue(c: MediaController?, index: Int) {
-        c ?: return
-        val cur = c.currentMediaItemIndex
-        if (index == cur || index !in 0 until c.mediaItemCount) return
-        c.currentMediaItem?.mediaId?.let { store.savePosition(it, c.currentPosition, c.duration) }
-        c.moveMediaItem(index, cur + 1)
-        c.seekToDefaultPosition(cur + 1)
-        if (c.playbackState == Player.STATE_IDLE) c.prepare()
-        c.play()
-    }
-
-    fun removeFromQueue(c: MediaController?, index: Int) {
-        c ?: return
-        if (index != c.currentMediaItemIndex && index in 0 until c.mediaItemCount) c.removeMediaItem(index)
-    }
-
-    fun moveInQueue(c: MediaController?, from: Int, to: Int) {
-        c ?: return
-        val cur = c.currentMediaItemIndex
-        // The current episode stays first; others move within "up next".
-        if (from == cur || from !in 0 until c.mediaItemCount) return
-        c.moveMediaItem(from, to.coerceIn(cur + 1, c.mediaItemCount - 1))
-    }
-
-    var autoNext by mutableStateOf(store.autoNext)
-        private set
-
-    fun updateAutoNext(c: MediaController?, mode: AutoNext) {
-        autoNext = mode
-        store.autoNext = mode
-        // Replace an already auto-queued episode so the new choice applies straight away.
-        c ?: return
-        val last = c.mediaItemCount - 1
-        if (last > c.currentMediaItemIndex && c.getMediaItemAt(last).isAuto) c.removeMediaItem(last)
-    }
-
-    /** After the app was closed: load the saved queue (paused) so you can carry on. */
+    /** After the app was closed: load the last episode (paused) so you can carry on. */
     fun restoreLast(c: MediaController) {
         if (c.mediaItemCount > 0) return
-        val eps = Queue.restore(getApplication(), store)
-        if (eps.isEmpty()) return
-        c.setMediaItems(eps.map { mediaItemFor(it) }, 0, store.startPosition(eps[0].id))
+        val feed = store.lastFeedUrl ?: return
+        val id = store.lastEpisodeId ?: return
+        val queue = chronological(repo.cachedEpisodes(feed))
+        val index = queue.indexOfFirst { it.id == id }
+        if (index < 0) return
+        c.setMediaItems(queue.map { mediaItemFor(it) }, index, store.startPosition(id))
         c.prepare()
     }
 
