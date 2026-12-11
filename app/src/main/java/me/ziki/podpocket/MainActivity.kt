@@ -34,6 +34,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.South
 import androidx.compose.material.icons.filled.North
@@ -180,6 +185,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
     BackHandler(enabled = screen != Screen.Library) { vm.goBack() }
     var menuOpen by remember { mutableStateOf(false) }
     var showImportHelp by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importHistory(uri)
@@ -255,7 +261,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 },
             )
         },
-        bottomBar = { MiniPlayer(controller, vm.playStates, onOpenQueue = { vm.navigate(Screen.Queue) }) },
+        bottomBar = { MiniPlayer(controller, vm.playStates, onOpenQueue = { showQueue = true }) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -270,6 +276,20 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 Screen.Queue -> QueueScreen(vm, controller)
                 is Screen.Detail -> DetailScreen(vm, screen.podcast, controller)
             }
+        }
+    }
+
+    // The queue slides up over everything from the player (swipe up or tap).
+    if (showQueue) {
+        ModalBottomSheet(
+            onDismissRequest = { showQueue = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Text(
+                "Up next", style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+            )
+            QueueScreen(vm, controller)
         }
     }
 
@@ -834,7 +854,19 @@ fun MiniPlayer(controller: MediaController?, saved: Map<String, EpState>, onOpen
     var dragging by remember { mutableStateOf<Float?>(null) }
     val speed = controller.playbackParameters.speed
 
-    Surface(tonalElevation = 3.dp) {
+    val density = LocalDensity.current
+    Surface(
+        tonalElevation = 3.dp,
+        // Swipe up on the player to bring up the queue.
+        modifier = Modifier.pointerInput(Unit) {
+            var dragged = 0f
+            detectVerticalDragGestures(
+                onDragStart = { dragged = 0f },
+                onDragEnd = { if (dragged < -with(density) { 40.dp.toPx() }) onOpenQueue() },
+                onVerticalDrag = { change, dy -> dragged += dy; change.consume() },
+            )
+        },
+    ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
             // Tap the episode (or the queue button) to see what's up next.
             Row(
