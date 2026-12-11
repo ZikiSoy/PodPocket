@@ -165,6 +165,10 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val id = mediaItem?.mediaId ?: return
             store.lastEpisodeId = id
+            mediaItem.feedUrl?.let { store.lastFeedUrl = it }
+            // The queue holds only what's current and up next: drop what came before
+            // (finished or skipped).
+            handler.post { trimPlayed(player) }
             // The app sets the start position itself when it starts a new queue.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
             val st = store.get(id)
@@ -175,6 +179,13 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            handler.post {
+                fillAutoNext(player)
+                saveQueue(player)
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
                 player.currentMediaItem?.mediaId?.let { store.setPlayed(it, true) }
@@ -182,18 +193,40 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** The last played show's queue, positioned at the last episode and where it was left off. */
+    /** Removes queue items before the current one. */
+    private fun trimPlayed(player: Player) {
+        val cur = player.currentMediaItemIndex
+        if (cur > 0) player.removeMediaItems(0, cur)
+    }
+
+    /**
+     * When nothing is queued after the current episode, add one automatically: the show's
+     * next unplayed episode, or a random unplayed one (see [AutoNext]).
+     */
+    private fun fillAutoNext(player: Player) {
+        val current = player.currentMediaItem ?: return
+        if (player.currentMediaItemIndex < player.mediaItemCount - 1) return
+        val next = Queue.autoNext(this, store, current, Queue.ids(player).toSet()) ?: return
+        player.addMediaItem(episodeMediaItem(next, Downloads(this), auto = true))
+    }
+
+    private fun saveQueue(player: Player) {
+        if (player.mediaItemCount == 0) return
+        store.savedQueue = (0 until player.mediaItemCount).mapNotNull { i ->
+            val item = player.getMediaItemAt(i)
+            item.feedUrl?.let { it to item.mediaId }
+        }
+    }
+
+    /** The saved queue, positioned at its first episode where it was left off. */
     private fun lastQueue(): MediaSession.MediaItemsWithStartPosition? {
-        val feed = store.lastFeedUrl ?: return null
-        val id = store.lastEpisodeId ?: return null
-        val queue = chronological(Repo(this).cachedEpisodes(feed))
-        val index = queue.indexOfFirst { it.id == id }
-        if (index < 0) return null
+        val eps = Queue.restore(this, store)
+        if (eps.isEmpty()) return null
         val downloads = Downloads(this)
         return MediaSession.MediaItemsWithStartPosition(
-            queue.map { episodeMediaItem(it, downloads) },
-            index,
-            store.startPosition(id),
+            eps.map { episodeMediaItem(it, downloads) },
+            0,
+            store.startPosition(eps[0].id),
         )
     }
 

@@ -34,6 +34,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.ui.geometry.Size
@@ -186,6 +190,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                             Screen.Search -> "Find podcasts"
                             Screen.Discover -> "Discover"
                             Screen.Settings -> "Settings"
+                            Screen.Queue -> "Up next"
                             is Screen.Detail -> screen.podcast.title
                         },
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -205,6 +210,11 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                         }
                         IconButton(onClick = { vm.navigate(Screen.Search) }) {
                             Icon(Icons.Filled.Search, contentDescription = "Search")
+                        }
+                    }
+                    if (screen != Screen.Queue) {
+                        IconButton(onClick = { vm.navigate(Screen.Queue) }) {
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next")
                         }
                     }
                     if (screen is Screen.Detail) {
@@ -252,6 +262,7 @@ fun App(vm: AppViewModel, controller: MediaController?) {
                 Screen.Search -> SearchScreen(vm)
                 Screen.Discover -> DiscoverScreen(vm)
                 Screen.Settings -> SettingsScreen(vm, onImport = { showImportHelp = true })
+                Screen.Queue -> QueueScreen(vm, controller)
                 is Screen.Detail -> DetailScreen(vm, screen.podcast, controller)
             }
         }
@@ -413,6 +424,9 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                     )
                 }
                 val subscribed = vm.isSubscribed(p)
+                IconButton(onClick = { vm.playRandom(controller) }, enabled = vm.episodes.isNotEmpty()) {
+                    Icon(Icons.Filled.Shuffle, contentDescription = "Play a random episode")
+                }
                 IconButton(onClick = { vm.toggleSubscription(p) }) {
                     Icon(
                         if (subscribed) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
@@ -501,6 +515,8 @@ fun DetailScreen(vm: AppViewModel, p: Podcast, controller: MediaController?) {
                 onCancel = { vm.cancel(ep) },
                 onDelete = { vm.deleteDownload(ep) },
                 onSetPlayed = { vm.setPlayed(ep, it) },
+                onPlayNext = { vm.playNext(controller, ep) },
+                onAddToQueue = { vm.addToQueue(controller, ep) },
             )
         }
     }
@@ -631,6 +647,8 @@ fun EpisodeRow(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onSetPlayed: (Boolean) -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val inProgress = !play.played && play.positionMs > 0 && play.durationMs > 0
@@ -680,6 +698,17 @@ fun EpisodeRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = muted)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Play next") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+                    onClick = { onPlayNext(); menuOpen = false },
+                )
+                DropdownMenuItem(
+                    text = { Text("Add to end of queue") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                    onClick = { onAddToQueue(); menuOpen = false },
+                )
+                HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(if (play.played) "Mark as unplayed" else "Mark as played") },
                     leadingIcon = { Icon(if (play.played) Icons.Filled.RemoveDone else Icons.Filled.DoneAll, null) },

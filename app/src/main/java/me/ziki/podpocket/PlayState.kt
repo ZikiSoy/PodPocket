@@ -84,4 +84,24 @@ class PlayStateStore(ctx: Context) {
     var lastFeedUrl: String?
         get() = meta.getString("last_feed", null)
         set(v) { meta.edit().putString("last_feed", v).apply() }
+
+    /** The queue as (feed URL, episode id) pairs, current episode first; kept across restarts. */
+    var savedQueue: List<Pair<String, String>>
+        get() = meta.getString("queue", null)?.let { raw ->
+            try {
+                val a = org.json.JSONArray(raw)
+                (0 until a.length()).map { a.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } }
+            } catch (e: Exception) {
+                emptyList()
+            }
+        } ?: emptyList()
+        set(v) {
+            val a = org.json.JSONArray()
+            v.forEach { (f, id) -> a.put(org.json.JSONArray().put(f).put(id)) }
+            meta.edit().putString("queue", a.toString()).apply()
+        }
+
+    var autoNext: AutoNext
+        get() = runCatching { AutoNext.valueOf(meta.getString("auto_next", null) ?: "") }.getOrDefault(AutoNext.IN_ORDER)
+        set(v) { meta.edit().putString("auto_next", v.name).apply() }
 }
